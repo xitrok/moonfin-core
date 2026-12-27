@@ -1,0 +1,56 @@
+diff --git a/lib/data/services/row_data_source.dart b/lib/data/services/row_data_source.dart
+index bd1abb1..717fd2b 100644
+--- a/lib/data/services/row_data_source.dart
++++ b/lib/data/services/row_data_source.dart
+@@ -2714,22 +2714,26 @@ class RowDataSource {
+       debugPrint('[RowDataSource] Matching an outside list to the library failed: $e');
+       return items;
+     }
+-    if (library.isEmpty) return items;
++    // Sur Jellyfin, seuls les titres présents dans la bibliothèque sont gardés.
++    if (library.isEmpty && _client.serverType != ServerType.jellyfin) {
++      return items;
++    }
+ 
+     return [
+       for (var i = 0; i < items.length; i++)
+-        switch (keys[i].map((key) => library[key]).nonNulls.firstOrNull) {
+-          final local? => AggregatedItem(
+-              id: local['Id'].toString(),
+-              serverId: serverId,
+-              rawData: {
+-                ...local,
+-                for (final key in _listOnlyFields)
+-                  if (items[i].rawData[key] != null) key: items[i].rawData[key],
+-              },
+-            ),
+-          null => items[i],
+-        },
++        if (keys[i].map((key) => library[key]).nonNulls.firstOrNull
++            case final local?)
++          AggregatedItem(
++            id: local['Id'].toString(),
++            serverId: serverId,
++            rawData: {
++              ...local,
++              for (final key in _listOnlyFields)
++                if (items[i].rawData[key] != null) key: items[i].rawData[key],
++            },
++          )
++        else if (_client.serverType != ServerType.jellyfin)
++          items[i],
+     ];
+   }
+ 
+diff --git a/lib/ui/screens/home/home_screen.dart b/lib/ui/screens/home/home_screen.dart
+index ce6dd2c..2337f67 100644
+--- a/lib/ui/screens/home/home_screen.dart
++++ b/lib/ui/screens/home/home_screen.dart
+@@ -5095,6 +5095,7 @@ class HomeRowListState extends State<HomeRowList>
+       } catch (_) {}
+       final source = rowConfig['source'] as String? ?? 'imdb';
+       final type = rowConfig['type'] as String? ?? 'user_list';
++      if (type == 'list_url') return null;
+       final sourceLabel = switch (source) {
+         'imdb' => 'IMDb',
+         'tmdb' => 'TMDB',
