@@ -7,6 +7,8 @@ workflows:
       flutter: 3.50.4
       xcode: 27.2
     scripts:
+      - name: Mes modifications
+        script: git apply mes-modifs.patch
       - name: Dependances
         script: flutter pub get
       - name: Coeurs de jeux
