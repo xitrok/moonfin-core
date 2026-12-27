@@ -43,10 +43,18 @@ index bd1abb1..717fd2b 100644
    }
  
 diff --git a/lib/ui/screens/home/home_screen.dart b/lib/ui/screens/home/home_screen.dart
-index ce6dd2c..2337f67 100644
+index ce6dd2c..5aed202 100644
 --- a/lib/ui/screens/home/home_screen.dart
 +++ b/lib/ui/screens/home/home_screen.dart
-@@ -5095,6 +5095,7 @@ class HomeRowListState extends State<HomeRowList>
+@@ -79,6 +79,7 @@ import '../../widgets/info_area.dart';
+ import '../../widgets/left_sidebar.dart';
+ import '../../widgets/library_card_art.dart';
+ import '../../widgets/library_row.dart';
++import '../../widgets/top_ten_row.dart';
+ import '../../widgets/media_bar.dart';
+ import '../../widgets/mediabar/aya_media_bar.dart';
+ import '../../widgets/mediabar/banner_media_bar.dart';
+@@ -5095,6 +5096,7 @@ class HomeRowListState extends State<HomeRowList>
        } catch (_) {}
        final source = rowConfig['source'] as String? ?? 'imdb';
        final type = rowConfig['type'] as String? ?? 'user_list';
@@ -54,3 +62,169 @@ index ce6dd2c..2337f67 100644
        final sourceLabel = switch (source) {
          'imdb' => 'IMDb',
          'tmdb' => 'TMDB',
+@@ -5642,6 +5644,38 @@ class HomeRowListState extends State<HomeRowList>
+                         posterSize: posterSize,
+                         rowIndex: rowIndex,
+                       );
++                    } else if (row.items.isNotEmpty &&
++                        _localizedRowTitle(row, l10n)
++                            .toLowerCase()
++                            .contains('top 10')) {
++                      // Toute rangée dont le nom contient « Top 10 ».
++                      rowChild = KeyedSubtree(
++                        key: _rowContainerKey(rowIndex),
++                        child: TopTenRow(
++                          title: _localizedRowTitle(row, l10n),
++                          items: row.items,
++                          posterHeight: modernImageHeight(
++                            posterSize,
++                            homeRowPlatformScale(_desktopUiScaleFactor()),
++                          ),
++                          imageUrlFor: (item) => widget.viewModel
++                              .imageApiForServer(item.serverId)
++                              .getPrimaryImageUrl(item.id, maxWidth: 480),
++                          onTap: (item) {
++                            _finishSharedPreview(releaseResources: true);
++                            if (item.serverId == 'seerr') {
++                              _navigateToSeerrItem(context, item);
++                            } else {
++                              _openItem(item);
++                            }
++                          },
++                          onLongPress: (item) => showContextMenu(
++                            context,
++                            item,
++                            onChanged: () => setState(() {}),
++                          ),
++                        ),
++                      );
+                     } else {
+                       rowChild = _buildMediaRow(
+                         row: row,
+diff --git a/lib/ui/widgets/top_ten_row.dart b/lib/ui/widgets/top_ten_row.dart
+new file mode 100644
+index 0000000..1dc88c1
+--- /dev/null
++++ b/lib/ui/widgets/top_ten_row.dart
+@@ -0,0 +1,121 @@
++import 'package:flutter/material.dart';
++
++import '../../data/models/aggregated_item.dart';
++import 'bounded_network_image.dart';
++import 'library_row.dart';
++
++/// Rangée « Top 10 » : un grand chiffre en partie caché derrière chaque affiche.
++/// Le 1 est blanc plein, les suivants en contour.
++class TopTenRow extends StatelessWidget {
++  final String title;
++  final List<AggregatedItem> items;
++  final double posterHeight;
++  final String Function(AggregatedItem item) imageUrlFor;
++  final void Function(AggregatedItem item) onTap;
++  final void Function(AggregatedItem item) onLongPress;
++
++  const TopTenRow({
++    super.key,
++    required this.title,
++    required this.items,
++    required this.posterHeight,
++    required this.imageUrlFor,
++    required this.onTap,
++    required this.onLongPress,
++  });
++
++  @override
++  Widget build(BuildContext context) {
++    final shown = items.take(10).toList();
++    return LibraryRow(
++      title: title,
++      rowHeight: posterHeight + 10,
++      children: [for (var i = 0; i < shown.length; i++) _card(i + 1, shown[i])],
++    );
++  }
++
++  Widget _card(int rank, AggregatedItem item) {
++    final posterWidth = posterHeight * 2 / 3;
++    // « 10 » a deux chiffres, il lui faut plus de place.
++    final numberWidth = posterHeight * (rank >= 10 ? 0.75 : 0.42);
++    final overlap = posterHeight * 0.14;
++    final style = TextStyle(
++      inherit: false,
++      textBaseline: TextBaseline.alphabetic,
++      fontSize: posterHeight,
++      fontWeight: FontWeight.w900,
++      height: 0.9,
++      letterSpacing: -posterHeight * 0.08,
++      color: rank == 1 ? Colors.white : null,
++      foreground: rank == 1
++          ? null
++          : (Paint()
++              ..style = PaintingStyle.stroke
++              ..strokeWidth = 2.5
++              ..color = Colors.white),
++    );
++
++    return Semantics(
++      button: true,
++      label: '$rank. ${item.name}',
++      child: GestureDetector(
++        behavior: HitTestBehavior.opaque,
++        onTap: () => onTap(item),
++        onLongPress: () => onLongPress(item),
++        child: SizedBox(
++          width: numberWidth + posterWidth,
++          height: posterHeight,
++          child: Stack(
++            children: [
++              Positioned(
++                left: 0,
++                bottom: 0,
++                width: numberWidth + overlap,
++                height: posterHeight,
++                child: ExcludeSemantics(
++                  child: FittedBox(
++                    fit: BoxFit.contain,
++                    alignment: Alignment.bottomRight,
++                    child: Text(
++                      '$rank',
++                      textDirection: TextDirection.ltr,
++                      style: style,
++                    ),
++                  ),
++                ),
++              ),
++              Positioned(
++                left: numberWidth,
++                top: 0,
++                width: posterWidth,
++                height: posterHeight,
++                child: ClipRRect(
++                  borderRadius: BorderRadius.circular(8),
++                  child: ColoredBox(
++                    color: const Color(0xFF22222A),
++                    child: BoundedNetworkImage(
++                      imageUrl: imageUrlFor(item),
++                      fit: BoxFit.cover,
++                      errorBuilder: (_, _, _) => Center(
++                        child: Padding(
++                          padding: const EdgeInsets.all(6),
++                          child: Text(
++                            item.name,
++                            textAlign: TextAlign.center,
++                            maxLines: 3,
++                            overflow: TextOverflow.ellipsis,
++                            style: const TextStyle(color: Colors.white),
++                          ),
++                        ),
++                      ),
++                    ),
++                  ),
++                ),
++              ),
++            ],
++          ),
++        ),
++      ),
++    );
++  }
++}
