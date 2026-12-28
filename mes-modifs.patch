@@ -3514,19 +3514,20 @@ index bd1abb1..717fd2b 100644
    }
  
 diff --git a/lib/ui/screens/home/home_screen.dart b/lib/ui/screens/home/home_screen.dart
-index ce6dd2c..aa6e84c 100644
+index ce6dd2c..492ccdd 100644
 --- a/lib/ui/screens/home/home_screen.dart
 +++ b/lib/ui/screens/home/home_screen.dart
-@@ -79,6 +79,8 @@ import '../../widgets/info_area.dart';
+@@ -79,6 +79,9 @@ import '../../widgets/info_area.dart';
  import '../../widgets/left_sidebar.dart';
  import '../../widgets/library_card_art.dart';
  import '../../widgets/library_row.dart';
 +import '../../widgets/top_ten_row.dart';
 +import '../../widgets/platform_row.dart';
++import '../../widgets/platform_page.dart';
  import '../../widgets/media_bar.dart';
  import '../../widgets/mediabar/aya_media_bar.dart';
  import '../../widgets/mediabar/banner_media_bar.dart';
-@@ -1507,7 +1509,10 @@ class HomeRowListState extends State<HomeRowList>
+@@ -1507,7 +1510,10 @@ class HomeRowListState extends State<HomeRowList>
      final infoAreaHeight = InfoArea.fixedHeight(isMobile: PlatformDetection.useMobileUi, desktopScale: desktopScale);
      final infoBottomPadding = includeMediaBar ? 20.0 : 8.0;
  
@@ -3538,7 +3539,7 @@ index ce6dd2c..aa6e84c 100644
      _computeRowPeek(rows, rowExtents, posterSize);
      // A peeking row already sits well below the info area, so it needs no band
      // reserved for it.
-@@ -5060,6 +5065,117 @@ class HomeRowListState extends State<HomeRowList>
+@@ -5060,6 +5066,88 @@ class HomeRowListState extends State<HomeRowList>
      );
    }
  
@@ -3552,11 +3553,7 @@ index ce6dd2c..aa6e84c 100644
 +          platformCards.any((p) => title.contains(p.match));
 +    });
 +    if (!hasPlatformContent) return -1;
-+    final top = rows.indexWhere(
-+      (row) => _localizedRowTitle(row, l10n).toLowerCase().contains('top 10'),
-+    );
-+    if (top >= 0) return top;
-+    return rows.length > 1 ? 1 : 0;
++    return 0;
 +  }
 +
 +  /// Les titres d'une plateforme sont ceux de la rangée qui porte son nom.
@@ -3574,81 +3571,56 @@ index ce6dd2c..aa6e84c 100644
 +        items[item.id] = item;
 +      }
 +    }
-+    final list = items.values.toList();
++    const charts = {
++      'netflix': 'provider_netflix',
++      'apple': 'provider_apple_tv',
++      'disney': 'provider_disney_plus',
++      'prime': 'provider_prime_video',
++    };
++    const colors = {
++      'netflix': Color(0xFF3A0E10),
++      'apple': Color(0xFF2A2A2E),
++      'disney': Color(0xFF0E1E52),
++      'canal': Color(0xFF24232A),
++      'prime': Color(0xFF12365A),
++    };
++    Future<List<AggregatedItem>> load() async {
++      final chart = charts[match];
++      final source = widget.viewModel;
++      if (chart != null && source is HomeViewModel) {
++        for (final item in await source.platformItems(chart)) {
++          items[item.id] = item;
++        }
++      }
++      return items.values.toList();
++    }
++
++    final future = load();
 +    _finishSharedPreview(releaseResources: true);
 +    showModalBottomSheet<void>(
 +      context: context,
 +      isScrollControlled: true,
 +      useSafeArea: true,
-+      backgroundColor: const Color(0xFF0B0B0F),
-+      builder: (sheetContext) => Column(
-+        children: [
-+          Padding(
-+            padding: const EdgeInsets.all(16),
-+            child: Text(
-+              name,
-+              style: const TextStyle(
-+                color: Colors.white,
-+                fontSize: 22,
-+                fontWeight: FontWeight.bold,
-+              ),
-+            ),
-+          ),
-+          Expanded(
-+            child: list.isEmpty
-+                ? Center(
-+                    child: Padding(
-+                      padding: const EdgeInsets.all(24),
-+                      child: Text(
-+                        'Aucun titre. Ajoute une rangée dont le nom contient '
-+                        '« $name ».',
-+                        textAlign: TextAlign.center,
-+                        style: const TextStyle(color: Colors.white70),
-+                      ),
-+                    ),
-+                  )
-+                : GridView.builder(
-+                    padding: const EdgeInsets.all(12),
-+                    gridDelegate:
-+                        const SliverGridDelegateWithMaxCrossAxisExtent(
-+                          maxCrossAxisExtent: 140,
-+                          childAspectRatio: 2 / 3,
-+                          crossAxisSpacing: 10,
-+                          mainAxisSpacing: 10,
-+                        ),
-+                    itemCount: list.length,
-+                    itemBuilder: (_, index) {
-+                      final item = list[index];
-+                      return GestureDetector(
-+                        onTap: () {
-+                          Navigator.of(sheetContext).pop();
-+                          if (item.serverId == 'seerr') {
-+                            _navigateToSeerrItem(context, item);
-+                          } else {
-+                            _openItem(item);
-+                          }
-+                        },
-+                        child: ClipRRect(
-+                          borderRadius: BorderRadius.circular(8),
-+                          child: BoundedNetworkImage(
-+                            imageUrl: widget.viewModel
-+                                .imageApiForServer(item.serverId)
-+                                .getPrimaryImageUrl(item.id, maxWidth: 360),
-+                            fit: BoxFit.cover,
-+                            errorBuilder: (_, _, _) => Center(
-+                              child: Text(
-+                                item.name,
-+                                textAlign: TextAlign.center,
-+                                style: const TextStyle(color: Colors.white),
-+                              ),
-+                            ),
-+                          ),
-+                        ),
-+                      );
-+                    },
-+                  ),
-+          ),
-+        ],
++      clipBehavior: Clip.antiAlias,
++      builder: (sheetContext) => FractionallySizedBox(
++        heightFactor: 1,
++        child: PlatformPage(
++          name: name,
++          logoAsset: platformCards.firstWhere((p) => p.match == match).asset,
++          color: colors[match]!,
++          items: future,
++          imageUrlFor: (item) => widget.viewModel
++              .imageApiForServer(item.serverId)
++              .getPrimaryImageUrl(item.id, maxWidth: 360),
++          onTap: (item) {
++            Navigator.of(sheetContext).pop();
++            if (item.serverId == 'seerr') {
++              _navigateToSeerrItem(context, item);
++            } else {
++              _openItem(item);
++            }
++          },
++        ),
 +      ),
 +    );
 +  }
@@ -3656,7 +3628,7 @@ index ce6dd2c..aa6e84c 100644
    String _localizedRowTitle(HomeRow row, AppLocalizations l10n) {
      final merge = widget.prefs.effectiveMergeContinueWatchingNextUp;
      return localizeHomeRowTitle(
-@@ -5095,6 +5211,7 @@ class HomeRowListState extends State<HomeRowList>
+@@ -5095,6 +5183,7 @@ class HomeRowListState extends State<HomeRowList>
        } catch (_) {}
        final source = rowConfig['source'] as String? ?? 'imdb';
        final type = rowConfig['type'] as String? ?? 'user_list';
@@ -3664,7 +3636,7 @@ index ce6dd2c..aa6e84c 100644
        final sourceLabel = switch (source) {
          'imdb' => 'IMDb',
          'tmdb' => 'TMDB',
-@@ -5600,7 +5717,8 @@ class HomeRowListState extends State<HomeRowList>
+@@ -5600,7 +5689,8 @@ class HomeRowListState extends State<HomeRowList>
                      if (reuseRows &&
                          kept != null &&
                          identical(kept.row, row) &&
@@ -3674,7 +3646,7 @@ index ce6dd2c..aa6e84c 100644
                        return kept.widget;
                      }
                      final l10n = AppLocalizations.of(context);
-@@ -5642,6 +5760,38 @@ class HomeRowListState extends State<HomeRowList>
+@@ -5642,6 +5732,38 @@ class HomeRowListState extends State<HomeRowList>
                          posterSize: posterSize,
                          rowIndex: rowIndex,
                        );
@@ -3713,12 +3685,12 @@ index ce6dd2c..aa6e84c 100644
                      } else {
                        rowChild = _buildMediaRow(
                          row: row,
-@@ -5657,18 +5807,36 @@ class HomeRowListState extends State<HomeRowList>
+@@ -5657,18 +5779,36 @@ class HomeRowListState extends State<HomeRowList>
                      }
  
                      final contentHeight = _rowContentHeight(row, posterSize, prefs);
 -                    final targetExtent = rowExtents[rowIndex];
-+                    final hasPlatforms = !row.isLoading &&
++                    final hasPlatforms =
 +                        rowIndex == _platformRowIndex(rows, l10n);
 +                    final targetExtent = rowExtents[rowIndex] -
 +                        (rowIndex == _platformRowIndex(rows, l10n)
@@ -3752,6 +3724,197 @@ index ce6dd2c..aa6e84c 100644
                      final shownRowChild = rowsFadeForTrailer
                          ? ListenableBuilder(
                              listenable:
+diff --git a/lib/ui/screens/home/home_view_model.dart b/lib/ui/screens/home/home_view_model.dart
+index a50f66e..1d9594b 100644
+--- a/lib/ui/screens/home/home_view_model.dart
++++ b/lib/ui/screens/home/home_view_model.dart
+@@ -2749,6 +2749,32 @@ class HomeViewModel extends ChangeNotifier implements HomeRowSource {
+     notifyListeners();
+   }
+ 
++  /// Les titres populaires d'une plateforme présents dans la bibliothèque.
++  Future<List<AggregatedItem>> platformItems(String type) async {
++    try {
++      final service = GetIt.instance<CustomExternalListsService>();
++      final config = HomeSectionConfig.pluginDynamic(
++        serverId: 'seerr',
++        pluginSection: 'platform_$type',
++        pluginDisplayText: type,
++        pluginSource: HomeSectionPluginSource.custom,
++        pluginAdditionalData: jsonEncode({
++          'source': 'tmdb_discover',
++          'type': type,
++          'params': {'region': ?deviceCountryCode()},
++        }),
++      );
++      var items = await service.loadCustomRowFromCache(
++        config,
++        maxAge: CustomExternalListsService.cacheMaxAge,
++      );
++      if (items.isEmpty) items = await service.fetchCustomRow(config);
++      return await _externalListCards(items);
++    } catch (_) {
++      return const [];
++    }
++  }
++
+   /// The cards of an IMDb or TMDB chart row: outside entries, with the titles
+   /// the library has swapped for their library copies.
+   Future<List<AggregatedItem>> _externalListCards(
+diff --git a/lib/ui/widgets/platform_page.dart b/lib/ui/widgets/platform_page.dart
+new file mode 100644
+index 0000000..52e8dea
+--- /dev/null
++++ b/lib/ui/widgets/platform_page.dart
+@@ -0,0 +1,148 @@
++import 'package:flutter/material.dart';
++
++import '../../data/models/aggregated_item.dart';
++import 'bounded_network_image.dart';
++
++/// La page d'une plateforme : logo, compte, puis les titres en rangées.
++class PlatformPage extends StatelessWidget {
++  final String name;
++  final String logoAsset;
++  final Color color;
++  final Future<List<AggregatedItem>> items;
++  final String Function(AggregatedItem item) imageUrlFor;
++  final void Function(AggregatedItem item) onTap;
++
++  const PlatformPage({
++    super.key,
++    required this.name,
++    required this.logoAsset,
++    required this.color,
++    required this.items,
++    required this.imageUrlFor,
++    required this.onTap,
++  });
++
++  @override
++  Widget build(BuildContext context) {
++    return DecoratedBox(
++      decoration: BoxDecoration(
++        gradient: LinearGradient(
++          begin: Alignment.topCenter,
++          end: Alignment.bottomCenter,
++          colors: [color, const Color(0xFF0B0B0F)],
++        ),
++      ),
++      child: FutureBuilder<List<AggregatedItem>>(
++        future: items,
++        builder: (context, snapshot) {
++          final all = snapshot.data ?? const <AggregatedItem>[];
++          final series = [
++            for (final item in all)
++              if (item.rawData['Type'] == 'Series') item,
++          ];
++          final movies = [
++            for (final item in all)
++              if (item.rawData['Type'] == 'Movie') item,
++          ];
++          final loading = snapshot.connectionState != ConnectionState.done;
++          return ListView(
++            padding: const EdgeInsets.only(bottom: 32),
++            children: [
++              Padding(
++                padding: const EdgeInsets.fromLTRB(20, 16, 12, 0),
++                child: Row(
++                  children: [
++                    ClipRRect(
++                      borderRadius: BorderRadius.circular(16),
++                      child: Image.asset(logoAsset, width: 190, fit: BoxFit.cover),
++                    ),
++                    const Spacer(),
++                    IconButton(
++                      onPressed: () => Navigator.of(context).pop(),
++                      icon: const Icon(Icons.close, color: Colors.white),
++                    ),
++                  ],
++                ),
++              ),
++              if (loading)
++                const Padding(
++                  padding: EdgeInsets.all(48),
++                  child: Center(child: CircularProgressIndicator()),
++                )
++              else ...[
++                Padding(
++                  padding: const EdgeInsets.fromLTRB(20, 12, 20, 0),
++                  child: Text(
++                    '${movies.length} films et ${series.length} séries',
++                    style: const TextStyle(color: Colors.white70),
++                  ),
++                ),
++                if (all.isEmpty)
++                  const Padding(
++                    padding: EdgeInsets.all(24),
++                    child: Text(
++                      'Aucun titre de ton serveur trouvé pour cette plateforme.',
++                      textAlign: TextAlign.center,
++                      style: TextStyle(color: Colors.white70),
++                    ),
++                  ),
++                ..._section('Populaire sur $name', all),
++                ..._section('Séries', series),
++                ..._section('Films', movies),
++              ],
++            ],
++          );
++        },
++      ),
++    );
++  }
++
++  List<Widget> _section(String title, List<AggregatedItem> list) {
++    if (list.isEmpty) return const [];
++    return [
++      Padding(
++        padding: const EdgeInsets.fromLTRB(20, 28, 20, 12),
++        child: Text(
++          title,
++          style: const TextStyle(
++            color: Colors.white,
++            fontSize: 20,
++            fontWeight: FontWeight.bold,
++          ),
++        ),
++      ),
++      SizedBox(
++        height: 210,
++        child: ListView.separated(
++          scrollDirection: Axis.horizontal,
++          padding: const EdgeInsets.symmetric(horizontal: 20),
++          itemCount: list.length,
++          separatorBuilder: (_, _) => const SizedBox(width: 12),
++          itemBuilder: (_, index) {
++            final item = list[index];
++            return GestureDetector(
++              onTap: () => onTap(item),
++              child: ClipRRect(
++                borderRadius: BorderRadius.circular(14),
++                child: SizedBox(
++                  width: 140,
++                  child: BoundedNetworkImage(
++                    imageUrl: imageUrlFor(item),
++                    fit: BoxFit.cover,
++                    errorBuilder: (_, _, _) => Center(
++                      child: Text(
++                        item.name,
++                        textAlign: TextAlign.center,
++                        style: const TextStyle(color: Colors.white),
++                      ),
++                    ),
++                  ),
++                ),
++              ),
++            );
++          },
++        ),
++      ),
++    ];
++  }
++}
 diff --git a/lib/ui/widgets/platform_row.dart b/lib/ui/widgets/platform_row.dart
 new file mode 100644
 index 0000000..cdb811d
