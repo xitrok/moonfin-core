@@ -25,3 +25,28 @@ workflows:
           zip -qry Moonfin_unsigned.ipa Payload
     artifacts:
       - Moonfin_unsigned.ipa
+  android-tv:
+    name: TV Firestick
+    instance_type: mac_mini_m2
+    max_build_duration: 90
+    environment:
+      flutter: 3.50.4
+      java: 17
+    scripts:
+      - name: Mes modifications
+        script: git apply mes-modifs.patch
+      - name: Dependances
+        script: flutter pub get
+      - name: Memoire
+        script: |
+          mkdir -p ~/.gradle
+          cat >> ~/.gradle/gradle.properties <<'EOF'
+          org.gradle.jvmargs=-Xmx4G -XX:MaxMetaspaceSize=1G -XX:ReservedCodeCacheSize=256m
+          kotlin.daemon.jvmargs=-Xmx2G
+          EOF
+      - name: Fabrication APK
+        script: |
+          flutter build apk --release --flavor mobile --target-platform android-arm,android-arm64 --dart-define=DISTRIBUTION_CHANNEL=apk
+          cp build/app/outputs/flutter-apk/app-mobile-release.apk Moonfin_TV.apk
+    artifacts:
+      - Moonfin_TV.apk
