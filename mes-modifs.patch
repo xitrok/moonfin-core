@@ -7046,10 +7046,10 @@ HcmV?d00001
 
 diff --git a/lib/data/services/home_transfer.dart b/lib/data/services/home_transfer.dart
 new file mode 100644
-index 0000000..e89586b
+index 0000000..d1354ed
 --- /dev/null
 +++ b/lib/data/services/home_transfer.dart
-@@ -0,0 +1,126 @@
+@@ -0,0 +1,147 @@
 +import 'dart:convert';
 +
 +import 'package:get_it/get_it.dart';
@@ -7086,6 +7086,19 @@ index 0000000..e89586b
 +
 +List<Preference<bool>> get _switches => [
 +  UserPreferences.mediaBarEnabled,
++  // Sans ces interrupteurs, une rangée copiée reste cachée.
++  UserPreferences.displayFavoritesRows,
++  UserPreferences.displayCollectionsRows,
++  UserPreferences.displayGenresRows,
++  UserPreferences.displayStudiosRows,
++  UserPreferences.displayPlaylistsRows,
++  UserPreferences.displayAudioRows,
++  UserPreferences.displaySinceYouWatchedRows,
++  UserPreferences.displayRewatchRow,
++  UserPreferences.mergeContinueWatchingNextUp,
++  UserPreferences.seasonalRowEnabled,
++  UserPreferences.enableRadarrCalendar,
++  UserPreferences.enableSonarrCalendar,
 +  UserPreferences.mdblistWatchingNowEnabled,
 +  UserPreferences.imdbTop250MoviesEnabled,
 +  UserPreferences.imdbTop250TvShowsEnabled,
@@ -7116,6 +7129,14 @@ index 0000000..e89586b
 +    for (final pref in _switches) {
 +      await prefs.set(pref, prefs.getForAccount(pref, serverId, userId));
 +    }
++    await prefs.set(
++      UserPreferences.sinceYouWatchedNumRows,
++      prefs.getForAccount(
++        UserPreferences.sinceYouWatchedNumRows,
++        serverId,
++        userId,
++      ),
++    );
 +    return true;
 +  } catch (_) {
 +    return false;
@@ -10282,10 +10303,10 @@ index 0000000..c6be1e4
 +}
 diff --git a/lib/ui/widgets/platform_row.dart b/lib/ui/widgets/platform_row.dart
 new file mode 100644
-index 0000000..c9b33a5
+index 0000000..8c50407
 --- /dev/null
 +++ b/lib/ui/widgets/platform_row.dart
-@@ -0,0 +1,61 @@
+@@ -0,0 +1,63 @@
 +import 'package:flutter/material.dart';
 +
 +import '../../util/platform_detection.dart';
@@ -10315,7 +10336,8 @@ index 0000000..c9b33a5
 +    final tv = PlatformDetection.isTV;
 +    final width = tv ? (MediaQuery.sizeOf(context).width - 96) / 5 : 154.0;
 +    final height = tv ? width * 100 / 154 : 100.0;
-+    return SizedBox(
++    return TvRowLock(
++      child: SizedBox(
 +      height: tv ? height + 24 : platformRowHeight,
 +      child: ListView.separated(
 +        scrollDirection: Axis.horizontal,
@@ -10343,6 +10365,7 @@ index 0000000..c9b33a5
 +            ),
 +          );
 +        },
++      ),
 +      ),
 +    );
 +  }
@@ -10500,10 +10523,10 @@ index 0000000..30fafc5
 +}
 diff --git a/lib/ui/widgets/routed_rows.dart b/lib/ui/widgets/routed_rows.dart
 new file mode 100644
-index 0000000..76ee681
+index 0000000..1450862
 --- /dev/null
 +++ b/lib/ui/widgets/routed_rows.dart
-@@ -0,0 +1,155 @@
+@@ -0,0 +1,157 @@
 +import 'package:flutter/material.dart';
 +
 +import '../../data/models/aggregated_item.dart';
@@ -10586,7 +10609,8 @@ index 0000000..76ee681
 +        ),
 +        SizedBox(
 +          height: wide ? 124 : (large ? 222 : 195),
-+          child: ListView.separated(
++          child: TvRowLock(
++            child: ListView.separated(
 +            scrollDirection: Axis.horizontal,
 +            clipBehavior: PlatformDetection.isTV ? Clip.none : Clip.hardEdge,
 +            padding: const EdgeInsets.symmetric(horizontal: 20),
@@ -10654,6 +10678,7 @@ index 0000000..76ee681
 +              );
 +            },
 +          ),
++          ),
 +        ),
 +      ],
 +    );
@@ -10690,10 +10715,10 @@ index 0000000..5dd8464
 +    : title.substring(title.indexOf('/') + 1).trim();
 diff --git a/lib/ui/widgets/top_ten_row.dart b/lib/ui/widgets/top_ten_row.dart
 new file mode 100644
-index 0000000..3ed5893
+index 0000000..dd8ffcc
 --- /dev/null
 +++ b/lib/ui/widgets/top_ten_row.dart
-@@ -0,0 +1,143 @@
+@@ -0,0 +1,145 @@
 +import 'package:flutter/material.dart';
 +
 +import '../../data/models/aggregated_item.dart';
@@ -10725,10 +10750,12 @@ index 0000000..3ed5893
 +  @override
 +  Widget build(BuildContext context) {
 +    final shown = items.take(10).toList();
-+    return LibraryRow(
++    return TvRowLock(
++      child: LibraryRow(
 +      title: title,
 +      rowHeight: posterHeight + 10,
 +      children: [for (var i = 0; i < shown.length; i++) _card(i + 1, shown[i])],
++      ),
 +    );
 +  }
 +
@@ -11152,11 +11179,12 @@ index 0000000..33dc700
 +}
 diff --git a/lib/ui/widgets/tv_ui.dart b/lib/ui/widgets/tv_ui.dart
 new file mode 100644
-index 0000000..a13b3b9
+index 0000000..6a9d437
 --- /dev/null
 +++ b/lib/ui/widgets/tv_ui.dart
-@@ -0,0 +1,179 @@
+@@ -0,0 +1,223 @@
 +import 'package:flutter/material.dart';
++import 'package:flutter/services.dart';
 +import 'package:get_it/get_it.dart';
 +import 'package:go_router/go_router.dart';
 +import 'package:server_core/server_core.dart';
@@ -11221,6 +11249,47 @@ index 0000000..a13b3b9
 +      child: child,
 +    );
 +  }
++}
++
++/// Télé : gauche et droite restent dans cette rangée. Au bout, la sélection ne
++/// bouge plus, au lieu de sauter sur la rangée d'en dessous.
++class TvRowLock extends StatelessWidget {
++  final Widget child;
++
++  const TvRowLock({super.key, required this.child});
++
++  static KeyEventResult _onKey(FocusNode row, KeyEvent event) {
++    final right = event.logicalKey == LogicalKeyboardKey.arrowRight;
++    if (!right && event.logicalKey != LogicalKeyboardKey.arrowLeft) {
++      return KeyEventResult.ignored;
++    }
++    if (event is KeyUpEvent) return KeyEventResult.ignored;
++    final current = FocusManager.instance.primaryFocus;
++    if (current == null) return KeyEventResult.ignored;
++    final from = current.rect.center.dx;
++    FocusNode? next;
++    var nearest = double.infinity;
++    for (final node in row.traversalDescendants) {
++      if (node == current) continue;
++      final distance = (node.rect.center.dx - from) * (right ? 1 : -1);
++      if (distance > 1 && distance < nearest) {
++        nearest = distance;
++        next = node;
++      }
++    }
++    next?.requestFocus();
++    return KeyEventResult.handled;
++  }
++
++  @override
++  Widget build(BuildContext context) => PlatformDetection.isTV
++      ? Focus(
++          canRequestFocus: false,
++          skipTraversal: true,
++          onKeyEvent: _onKey,
++          child: child,
++        )
++      : child;
 +}
 +
 +/// La grande image en largeur d'un titre, ou null s'il n'en a pas.
@@ -11295,7 +11364,8 @@ index 0000000..a13b3b9
 +  Widget _bar(BuildContext context, String section) {
 +    return SizedBox(
 +      height: 58,
-+      child: SingleChildScrollView(
++      child: TvRowLock(
++        child: SingleChildScrollView(
 +        scrollDirection: Axis.horizontal,
 +        padding: const EdgeInsets.fromLTRB(24, 11, 24, 11),
 +        child: Row(
@@ -11330,6 +11400,7 @@ index 0000000..a13b3b9
 +              () => SettingsPanel.open(context, const SettingsSidePanel()),
 +            ),
 +          ],
++        ),
 +        ),
 +      ),
 +    );
