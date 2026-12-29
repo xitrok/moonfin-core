@@ -7584,10 +7584,10 @@ index 0000000..b532734
 +}
 diff --git a/lib/data/services/trailer_lookup.dart b/lib/data/services/trailer_lookup.dart
 new file mode 100644
-index 0000000..7a7637f
+index 0000000..8ed359c
 --- /dev/null
 +++ b/lib/data/services/trailer_lookup.dart
-@@ -0,0 +1,43 @@
+@@ -0,0 +1,121 @@
 +import 'package:get_it/get_it.dart';
 +import 'package:server_core/server_core.dart';
 +
@@ -7602,6 +7602,73 @@ index 0000000..7a7637f
 +/// La bande-annonce YouTube d'un titre du serveur, sinon la première trouvée
 +/// sur YouTube.
 +Future<String?> findTrailerId(AggregatedItem item) async {
++  final key = '${item.serverId}/${item.id}';
++  final known = _found[key];
++  if (known != null) return known;
++  final id = await _findTrailerId(item);
++  if (id != null) _found[key] = id;
++  return id;
++}
++
++/// Les bandes-annonces déjà trouvées, pour ne pas les rechercher deux fois.
++final _found = <String, String>{};
++
++/// 2 : en français, 1 : probablement, 0 : sous-titrée, en VO ou hors sujet.
++int _frenchScore(String name) {
++  final text = _plain(name);
++  if (RegExp(
++    r'\b(vost\w*|vo|sous titres?|reaction|analyse|critique|parodie|concept|fan made)\b',
++  ).hasMatch(text)) {
++    return 0;
++  }
++  if (RegExp(r'\b(vf|vff|francais|francaise|french)\b').hasMatch(text)) {
++    return 2;
++  }
++  return text.contains('bande annonce') ? 1 : 0;
++}
++
++/// En minuscules, sans accents ni ponctuation.
++String _plain(String text) {
++  const from = 'àâäáãçéèêëíìîïñóòôöõúùûüÿœæ';
++  const to = 'aaaaaceeeeiiiinooooouuuuyoa';
++  final out = StringBuffer();
++  for (final char in text.toLowerCase().split('')) {
++    final index = from.indexOf(char);
++    out.write(index < 0 ? char : to[index]);
++  }
++  return out.toString().replaceAll(RegExp('[^a-z0-9]+'), ' ').trim();
++}
++
++/// Vrai si la vidéo parle bien de ce titre, et pas d'une suite.
++bool _sameTitle(String video, String title) {
++  final words = _plain(title).split(' ');
++  final found = _plain(
++    video,
++  ).replaceAll(RegExp(r'\bsaison \d+\b'), ' ').split(' ').toSet();
++  final number = RegExp(r'^\d$');
++  if (found.any((w) => number.hasMatch(w) && !words.contains(w))) return false;
++  final long = words.where((w) => w.length > 2 || number.hasMatch(w)).toList();
++  final wanted = long.isEmpty ? words : long;
++  return wanted.where(found.contains).length * 3 >= wanted.length * 2;
++}
++
++/// La meilleure bande-annonce en français sur YouTube, si elle existe.
++Future<String?> _frenchTrailerId(String title, int? year) async {
++  final videos = await YouTubeStreamResolver.searchVideosInFrance(
++    [title, ?year, 'bande annonce VF'].join(' '),
++  );
++  String? maybe;
++  for (final video in videos.take(12)) {
++    if (!_sameTitle(video.title, title)) continue;
++    final score = _frenchScore(video.title);
++    if (score == 2) return video.id;
++    if (score == 1) maybe ??= video.id;
++  }
++  return maybe;
++}
++
++/// En français d'abord, sinon celle du serveur, sinon la première trouvée.
++Future<String?> _findTrailerId(AggregatedItem item) async {
 +  try {
 +    var links = item.rawData['RemoteTrailers'] as List?;
 +    if ((links == null || links.isEmpty) && item.serverId != 'seerr') {
@@ -7612,6 +7679,18 @@ index 0000000..7a7637f
 +      final full = await client.itemsApi.getItem(item.id);
 +      links = full['RemoteTrailers'] as List?;
 +    }
++    // Le serveur nomme parfois ses liens : « Bande-annonce [VF] ».
++    for (final link in links ?? const []) {
++      if (link is! Map || _frenchScore('${link['Name'] ?? ''}') != 2) continue;
++      final id = YouTubeStreamResolver.extractVideoId('${link['Url'] ?? ''}');
++      if (id != null) return id;
++    }
++    final isPart = item.rawData['SeriesName'] != null;
++    final year = isPart
++        ? null
++        : (item.rawData['ProductionYear'] as num?)?.toInt();
++    final french = await _frenchTrailerId(trailerTitle(item), year);
++    if (french != null) return french;
 +    for (final link in links ?? const []) {
 +      final url = link is Map ? link['Url'] as String? : null;
 +      final id = url == null
@@ -7619,10 +7698,9 @@ index 0000000..7a7637f
 +          : YouTubeStreamResolver.extractVideoId(url);
 +      if (id != null) return id;
 +    }
-+    final isPart = item.rawData['SeriesName'] != null;
 +    final found = await YouTubeStreamResolver.searchTrailer(
 +      trailerTitle(item),
-+      year: isPart ? null : (item.rawData['ProductionYear'] as num?)?.toInt(),
++      year: year,
 +    );
 +    return found == null
 +        ? null
@@ -7631,6 +7709,77 @@ index 0000000..7a7637f
 +    return null;
 +  }
 +}
+diff --git a/lib/data/services/youtube_stream_resolver.dart b/lib/data/services/youtube_stream_resolver.dart
+index c5761c7..1daeac9 100644
+--- a/lib/data/services/youtube_stream_resolver.dart
++++ b/lib/data/services/youtube_stream_resolver.dart
+@@ -167,7 +167,45 @@ class YouTubeStreamResolver {
+     );
+   }
+ 
+-  static Future<String?> _searchVideoId(String query) async {
++  static Future<String?> _searchVideoId(String query) async =>
++      firstSearchVideoId(await _search(query));
++
++  /// Les vidéos trouvées en France pour [query], dans l'ordre de YouTube.
++  static Future<List<({String id, String title})>> searchVideosInFrance(
++    String query,
++  ) async {
++    final videos = <({String id, String title})>[];
++    void collect(Object? node) {
++      if (node is Map) {
++        final video = node['videoRenderer'];
++        if (video is Map && video['videoId'] is String) {
++          final title = video['title'];
++          final runs = title is Map ? title['runs'] : null;
++          videos.add((
++            id: video['videoId'] as String,
++            title: [
++              if (runs is List)
++                for (final run in runs)
++                  if (run is Map) '${run['text'] ?? ''}',
++            ].join(),
++          ));
++          return;
++        }
++        node.values.forEach(collect);
++      } else if (node is Iterable) {
++        node.forEach(collect);
++      }
++    }
++
++    collect(await _search(query, language: 'fr', country: 'FR'));
++    return videos;
++  }
++
++  static Future<Map<String, dynamic>?> _search(
++    String query, {
++    String language = 'en',
++    String country = 'US',
++  }) async {
+     try {
+       final response = await _dio
+           .post<Map<String, dynamic>>(
+@@ -177,8 +215,8 @@ class YouTubeStreamResolver {
+                 'client': {
+                   'clientName': 'WEB',
+                   'clientVersion': '2.20260101.00.00',
+-                  'hl': 'en',
+-                  'gl': 'US',
++                  'hl': language,
++                  'gl': country,
+                 },
+               },
+               'query': query,
+@@ -196,7 +234,7 @@ class YouTubeStreamResolver {
+             ),
+           )
+           .timeout(_resolveTimeout);
+-      return firstSearchVideoId(response.data);
++      return response.data;
+     } catch (_) {
+       return null;
+     }
 diff --git a/lib/di/modules/playback_module.dart b/lib/di/modules/playback_module.dart
 index 81d030d..9f9c4bb 100644
 --- a/lib/di/modules/playback_module.dart
@@ -7668,7 +7817,7 @@ index 2a15623..b61bcec 100644
      }
    }
 diff --git a/lib/ui/screens/home/home_screen.dart b/lib/ui/screens/home/home_screen.dart
-index ce6dd2c..ae7aa72 100644
+index ce6dd2c..09e589f 100644
 --- a/lib/ui/screens/home/home_screen.dart
 +++ b/lib/ui/screens/home/home_screen.dart
 @@ -30,6 +30,8 @@ import '../../../data/repositories/tmdb_repository.dart';
@@ -7704,11 +7853,28 @@ index ce6dd2c..ae7aa72 100644
              child: QuickReturnWrapper(
                isAtStart: _isScrolledToTopNotifier,
                onReturn: () => _contentRowsKey.currentState?.returnToTop(),
-@@ -1412,6 +1424,15 @@ class HomeRowListState extends State<HomeRowList>
+@@ -775,6 +787,15 @@ class HomeRowList extends StatefulWidget {
+   State<HomeRowList> createState() => HomeRowListState();
+ }
+ 
++/// Ce que montre la page d'une plateforme.
++typedef _PlatformContent = ({
++  List<AggregatedItem> popular,
++  List<AggregatedItem> owned,
++  List<AggregatedItem> trending,
++  List<AggregatedItem> charted,
++  List<AggregatedItem> fresh,
++});
++
+ class HomeRowListState extends State<HomeRowList>
+     with WidgetsBindingObserver, WindowListener, RouteAware
+     implements AudioOwnable {
+@@ -1412,6 +1433,16 @@ class HomeRowListState extends State<HomeRowList>
        (_) => _updateIsScrolledToTop(),
      );
      widget.viewModel.addListener(_onViewModelChanged);
 +    final homeSource = widget.viewModel;
++    if (homeSource is HomeViewModel) _warmUpSections(homeSource);
 +    if (PlatformDetection.isTV && homeSource is HomeViewModel) {
 +      // Reprend les rangées envoyées depuis le téléphone.
 +      unawaited(
@@ -7720,7 +7886,7 @@ index ce6dd2c..ae7aa72 100644
      final mediaBarState = widget.mediaBarViewModel?.state;
      widget.mediaBarViewModel?.addListener(_onMediaBarStateChanged);
      _lastMediaBarStateRuntime = mediaBarState?.runtimeType;
-@@ -1507,7 +1528,10 @@ class HomeRowListState extends State<HomeRowList>
+@@ -1507,7 +1538,10 @@ class HomeRowListState extends State<HomeRowList>
      final infoAreaHeight = InfoArea.fixedHeight(isMobile: PlatformDetection.useMobileUi, desktopScale: desktopScale);
      final infoBottomPadding = includeMediaBar ? 20.0 : 8.0;
  
@@ -7732,7 +7898,29 @@ index ce6dd2c..ae7aa72 100644
      _computeRowPeek(rows, rowExtents, posterSize);
      // A peeking row already sits well below the info area, so it needs no band
      // reserved for it.
-@@ -2341,14 +2365,21 @@ class HomeRowListState extends State<HomeRowList>
+@@ -1656,6 +1690,7 @@ class HomeRowListState extends State<HomeRowList>
+     _mediaBarFocusNode.dispose();
+     _returnHoldFocusNode.dispose();
+     _activeFocusedRowNotifier.removeListener(_updateOffsets);
++    _warmUp?.cancel();
+     widget.viewModel.removeListener(_onViewModelChanged);
+     widget.mediaBarViewModel?.removeListener(_onMediaBarStateChanged);
+     _mainPlaybackSub?.cancel();
+@@ -2337,16 +2372,27 @@ class HomeRowListState extends State<HomeRowList>
+     } catch (_) {}
+     if (kIsWeb) return null;
+ 
++    // La même vidéo que partout ailleurs : en français si elle existe.
++    final found = await findTrailerId(item);
++    if (found != null) {
++      final source = await _youTubeTrailerSource(
++        'https://www.youtube.com/watch?v=$found',
++        ownerId,
++      );
++      if (source != null) return source;
++    }
++
+     var remote = ownerId == item.id ? item.rawData['RemoteTrailers'] : null;
      if (remote is! List || remote.isEmpty) {
        remote = (await client.itemsApi.getItem(ownerId))['RemoteTrailers'];
      }
@@ -7750,18 +7938,9 @@ index ce6dd2c..ae7aa72 100644
 +        if (source != null) return source;
 +      }
      }
--    return null;
-+    // Rien sur le serveur : on cherche sur YouTube.
-+    final found = await findTrailerId(item);
-+    if (found == null) return null;
-+    return _youTubeTrailerSource(
-+      'https://www.youtube.com/watch?v=$found',
-+      ownerId,
-+    );
+     return null;
    }
- 
-   /// An outside title's trailer, as Moonbase finds it on TMDB.
-@@ -2770,7 +2801,71 @@ class HomeRowListState extends State<HomeRowList>
+@@ -2770,7 +2816,74 @@ class HomeRowListState extends State<HomeRowList>
      };
    }
  
@@ -7819,7 +7998,10 @@ index ce6dd2c..ae7aa72 100644
 +              }
 +              return widget.viewModel
 +                  .imageApiForServer(slide.serverId)
-+                  .getPrimaryImageUrl(slide.itemId, maxWidth: 1200);
++                  .getPrimaryImageUrl(
++                    slide.itemId,
++                    maxWidth: PlatformDetection.isTV ? 480 : 1200,
++                  );
 +            },
 +            onTap: (item) =>
 +                context.push(MediaBar.destinationFor(slides[item.id]!)),
@@ -7833,7 +8015,7 @@ index ce6dd2c..ae7aa72 100644
      final size = MediaQuery.sizeOf(context);
      final screenHeight = size.height;
      final screenWidth = size.width;
-@@ -2809,6 +2904,7 @@ class HomeRowListState extends State<HomeRowList>
+@@ -2809,6 +2922,7 @@ class HomeRowListState extends State<HomeRowList>
    /// The bar's slot with no row peeking: its height, plus the top bar Banner
    /// starts below or the room Aya keeps around its frame.
    double _mediaBarSlot() {
@@ -7841,7 +8023,7 @@ index ce6dd2c..ae7aa72 100644
      final height = _mediaBarHeight();
      if (_isBannerMode()) return height + topBarInset(context, widget.prefs);
      if (_isAyaMode()) {
-@@ -2850,6 +2946,7 @@ class HomeRowListState extends State<HomeRowList>
+@@ -2850,6 +2964,7 @@ class HomeRowListState extends State<HomeRowList>
          : prefs.get(UserPreferences.mediaBarRowPeek) &&
                UserPreferences.mediaBarModeAllowsRowPeek(mode);
      if (!peeks ||
@@ -7849,7 +8031,7 @@ index ce6dd2c..ae7aa72 100644
          expandedHomeRows(prefs) ||
          !_isMediaBarIncluded() ||
          rows.isEmpty) {
-@@ -3833,7 +3930,7 @@ class HomeRowListState extends State<HomeRowList>
+@@ -3833,7 +3948,7 @@ class HomeRowListState extends State<HomeRowList>
    /// handler will ever run, so re-assert it on TV. Bails whenever anything
    /// real still has focus so it never steals.
    void ensureFocusAfterReturnRefresh({bool retireAnchor = true}) {
@@ -7858,7 +8040,7 @@ index ce6dd2c..ae7aa72 100644
      WidgetsBinding.instance.addPostFrameCallback((_) {
        if (!mounted || !_mayRestoreHomeFocus()) return;
        if (TopToolbar.isFocusedNotifier.value ||
-@@ -4552,6 +4649,8 @@ class HomeRowListState extends State<HomeRowList>
+@@ -4552,6 +4667,8 @@ class HomeRowListState extends State<HomeRowList>
      // Let the focused top navbar handle its own d-pad keys.
      if (TopToolbar.isFocusedNotifier.value) return false;
  
@@ -7867,7 +8049,7 @@ index ce6dd2c..ae7aa72 100644
      if (_homeContentHasRealFocus()) return false;
      if (event.logicalKey.isBackKey) return false;
  
-@@ -5060,6 +5159,582 @@ class HomeRowListState extends State<HomeRowList>
+@@ -5060,6 +5177,612 @@ class HomeRowListState extends State<HomeRowList>
      );
    }
  
@@ -7880,7 +8062,13 @@ index ce6dd2c..ae7aa72 100644
 +      .imageApiForServer(item.serverId)
 +      .getPrimaryImageUrl(
 +        item.type == 'Episode' ? item.seriesId ?? item.id : item.id,
-+        maxWidth: 480,
++        // Affiches plus légères sur la télé, où elles s'affichent petites.
++        maxWidth:
++            PlatformDetection.isTV &&
++                item.type != 'CollectionFolder' &&
++                item.type != 'UserView'
++            ? 320
++            : 480,
 +      );
 +
 +  void _openSectionItem(AggregatedItem item) {
@@ -7933,6 +8121,19 @@ index ce6dd2c..ae7aa72 100644
 +  }
 +
 +  final _autoSections = <String, Future<List<RowSection>>>{};
++  final _platformContents = <String, (DateTime, Future<_PlatformContent>)>{};
++  Timer? _warmUp;
++
++  /// Prépare Films et Séries une fois l'accueil affiché.
++  void _warmUpSections(HomeViewModel source) {
++    _warmUp = Timer(const Duration(seconds: 6), () async {
++      for (final section in const ['films', 'series']) {
++        if (!mounted) return;
++        await (_autoSections[section] ??= _loadAutoSections(source, section));
++      }
++    });
++  }
++
 +  Future<List<AggregatedItem>>? _featuredTrending;
 +  final _resumes = <String, (Object?, Future<List<AggregatedItem>>)>{};
 +
@@ -7978,16 +8179,19 @@ index ce6dd2c..ae7aa72 100644
 +      'PremiereDate',
 +      genres: const ['Animation', 'Anime'],
 +      limit: 300,
++      fields: 'ProductionYear',
 +    );
++    // Demandé en même temps que le reste, pas après.
++    final charts = Future.wait([
++      source.discoverItems(type, newest: true),
++      source.discoverItems(type, newest: false),
++    ]);
 +    final items = await Future.wait([
 +      for (final row in rows) source.sortedItems(type, row.$2),
 +    ]);
 +    // Nouveautés et mieux notés viennent de JustWatch ; le tri du serveur ne
 +    // sert que s'il ne répond pas.
-+    final external = await Future.wait([
-+      source.discoverItems(type, newest: true),
-+      source.discoverItems(type, newest: false),
-+    ]);
++    final external = await charts;
 +    if (external[0].isNotEmpty) items[0] = external[0];
 +    if (external[1].isNotEmpty) items[2] = external[1];
 +    if (items.every((list) => list.isEmpty)) _autoSections.remove(section);
@@ -8077,7 +8281,10 @@ index ce6dd2c..ae7aa72 100644
 +              isActive: () => homeSection.value == section,
 +              featuredImageUrlFor: (item) => widget.viewModel
 +                  .imageApiForServer(item.serverId)
-+                  .getPrimaryImageUrl(item.id, maxWidth: 1200),
++                  .getPrimaryImageUrl(
++                    item.id,
++                    maxWidth: PlatformDetection.isTV ? 480 : 1200,
++                  ),
 +            ),
 +            ),
 +          ),
@@ -8117,15 +8324,15 @@ index ce6dd2c..ae7aa72 100644
 +      ];
 +    }
 +
-+    final chartItems = popular();
-+    Future<({
-+      List<AggregatedItem> popular,
-+      List<AggregatedItem> owned,
-+      List<AggregatedItem> trending,
-+      List<AggregatedItem> charted,
-+      List<AggregatedItem> fresh,
-+    })>
-+    content() async {
++    // Une page déjà ouverte il y a moins de 10 minutes revient tout de suite.
++    final kept = _platformContents[match];
++    final recent =
++        kept != null &&
++        DateTime.now().difference(kept.$1) < const Duration(minutes: 10);
++    final chartItems = recent
++        ? kept.$2.then((content) => content.popular)
++        : popular();
++    Future<_PlatformContent> content() async {
 +      final trending = source.weeklyTrending();
 +      final charted = source.justWatchItems(match);
 +      final fresh = Future.wait([
@@ -8145,7 +8352,18 @@ index ce6dd2c..ae7aa72 100644
 +      );
 +    }
 +
-+    final future = content();
++    final future = recent ? kept.$2 : content();
++    if (!recent) {
++      _platformContents[match] = (DateTime.now(), future);
++      // Une page vide ou en erreur n'est pas gardée.
++      unawaited(
++        future.then<void>((c) {
++          if (c.popular.isEmpty && c.owned.isEmpty && c.charted.isEmpty) {
++            _platformContents.remove(match);
++          }
++        }, onError: (Object _) => _platformContents.remove(match)),
++      );
++    }
 +    _finishSharedPreview(releaseResources: true);
 +    showModalBottomSheet<void>(
 +      context: context,
@@ -8173,13 +8391,7 @@ index ce6dd2c..ae7aa72 100644
 +              final mine = source.rowsFor(match);
 +              if (mine.isNotEmpty) _loadRouted(source, mine);
 +              return FutureBuilder<
-+                ({
-+      List<AggregatedItem> popular,
-+      List<AggregatedItem> owned,
-+      List<AggregatedItem> trending,
-+      List<AggregatedItem> charted,
-+      List<AggregatedItem> fresh,
-+    })
++                _PlatformContent
 +              >(
 +                future: future,
 +                builder: (context, snapshot) {
@@ -8450,7 +8662,7 @@ index ce6dd2c..ae7aa72 100644
    String _localizedRowTitle(HomeRow row, AppLocalizations l10n) {
      final merge = widget.prefs.effectiveMergeContinueWatchingNextUp;
      return localizeHomeRowTitle(
-@@ -5095,6 +5770,7 @@ class HomeRowListState extends State<HomeRowList>
+@@ -5095,6 +5818,7 @@ class HomeRowListState extends State<HomeRowList>
        } catch (_) {}
        final source = rowConfig['source'] as String? ?? 'imdb';
        final type = rowConfig['type'] as String? ?? 'user_list';
@@ -8458,7 +8670,7 @@ index ce6dd2c..ae7aa72 100644
        final sourceLabel = switch (source) {
          'imdb' => 'IMDb',
          'tmdb' => 'TMDB',
-@@ -5196,8 +5872,147 @@ class HomeRowListState extends State<HomeRowList>
+@@ -5196,8 +5920,148 @@ class HomeRowListState extends State<HomeRowList>
      );
    }
  
@@ -8530,6 +8742,7 @@ index ce6dd2c..ae7aa72 100644
 +              ]);
 +            }
 +            return ListView(
++              cacheExtent: 600,
 +              padding: const EdgeInsets.only(bottom: 48),
 +              children: [
 +                _posterCarousel(
@@ -8552,7 +8765,7 @@ index ce6dd2c..ae7aa72 100644
 +                    padding: EdgeInsets.all(32),
 +                    child: Center(child: CircularProgressIndicator()),
 +                  ),
-+                SectionRows(
++                ...SectionRows(
 +                  sections: sections,
 +                  onSeeAll: (row) => _openRowGrid(
 +                    context,
@@ -8572,7 +8785,7 @@ index ce6dd2c..ae7aa72 100644
 +                    item,
 +                    onChanged: () => setState(() {}),
 +                  ),
-+                ),
++                ).rows(),
 +              ],
 +            );
 +          },
@@ -8606,7 +8819,7 @@ index ce6dd2c..ae7aa72 100644
      final list = _buildRows(context);
      final topBar = widget.topBar;
      if (topBar == null) return list;
-@@ -5485,6 +6300,7 @@ class HomeRowListState extends State<HomeRowList>
+@@ -5485,6 +6349,7 @@ class HomeRowListState extends State<HomeRowList>
                    ),
                    itemBuilder: (context, index) {
                      if (includeMediaBar && index == 0) {
@@ -8614,7 +8827,7 @@ index ce6dd2c..ae7aa72 100644
                        return ValueListenableBuilder<bool>(
                          valueListenable: _mediaBarVisibleNotifier,
                          builder: (context, mediaBarVisible, _) {
-@@ -5600,7 +6416,8 @@ class HomeRowListState extends State<HomeRowList>
+@@ -5600,7 +6465,8 @@ class HomeRowListState extends State<HomeRowList>
                      if (reuseRows &&
                          kept != null &&
                          identical(kept.row, row) &&
@@ -8624,7 +8837,7 @@ index ce6dd2c..ae7aa72 100644
                        return kept.widget;
                      }
                      final l10n = AppLocalizations.of(context);
-@@ -5642,6 +6459,38 @@ class HomeRowListState extends State<HomeRowList>
+@@ -5642,6 +6508,38 @@ class HomeRowListState extends State<HomeRowList>
                          posterSize: posterSize,
                          rowIndex: rowIndex,
                        );
@@ -8663,7 +8876,7 @@ index ce6dd2c..ae7aa72 100644
                      } else {
                        rowChild = _buildMediaRow(
                          row: row,
-@@ -5657,18 +6506,36 @@ class HomeRowListState extends State<HomeRowList>
+@@ -5657,18 +6555,36 @@ class HomeRowListState extends State<HomeRowList>
                      }
  
                      final contentHeight = _rowContentHeight(row, posterSize, prefs);
@@ -8702,7 +8915,7 @@ index ce6dd2c..ae7aa72 100644
                      final shownRowChild = rowsFadeForTrailer
                          ? ListenableBuilder(
                              listenable:
-@@ -6481,7 +7348,8 @@ class HomeRowListState extends State<HomeRowList>
+@@ -6481,7 +7397,8 @@ class HomeRowListState extends State<HomeRowList>
              item,
              widget.prefs.resolveMediaPreviewMode(),
            );
@@ -8712,7 +8925,7 @@ index ce6dd2c..ae7aa72 100644
              _schedulePreview(item, delay: _previewStartDelay, rowIndex: rowIndex);
            } else {
              _finishSharedPreview();
-@@ -6854,7 +7722,8 @@ class HomeRowListState extends State<HomeRowList>
+@@ -6854,7 +7771,8 @@ class HomeRowListState extends State<HomeRowList>
                            _primeV2FocusedRatings(item);
                          }
                        }
@@ -8723,7 +8936,7 @@ index ce6dd2c..ae7aa72 100644
                        } else {
                          _finishSharedPreview();
 diff --git a/lib/ui/screens/home/home_view_model.dart b/lib/ui/screens/home/home_view_model.dart
-index a50f66e..02646c6 100644
+index a50f66e..54fa7c3 100644
 --- a/lib/ui/screens/home/home_view_model.dart
 +++ b/lib/ui/screens/home/home_view_model.dart
 @@ -1,4 +1,7 @@
@@ -8856,7 +9069,7 @@ index a50f66e..02646c6 100644
      final index = _rows.indexWhere((r) => r.id == row.id);
      if (index < 0) return;
      _rows = List.of(_rows);
-@@ -2749,6 +2781,211 @@ class HomeViewModel extends ChangeNotifier implements HomeRowSource {
+@@ -2749,6 +2781,212 @@ class HomeViewModel extends ChangeNotifier implements HomeRowSource {
      notifyListeners();
    }
  
@@ -8990,6 +9203,7 @@ index a50f66e..02646c6 100644
 +    String sortBy, {
 +    List<String>? genres,
 +    int limit = 30,
++    String fields = 'Overview,CommunityRating,ProductionYear',
 +  }) async {
 +    try {
 +      final response = await GetIt.instance<MediaServerClient>().itemsApi
@@ -9000,7 +9214,7 @@ index a50f66e..02646c6 100644
 +            sortOrder: 'Descending',
 +            genres: genres,
 +            limit: limit,
-+            fields: 'Overview,CommunityRating,ProductionYear',
++            fields: fields,
 +          );
 +      return [
 +        for (final raw in (response['Items'] as List? ?? const []))
@@ -9828,10 +10042,10 @@ index 97b83c1..657d59d 100644
    if (isMediaType) {
 diff --git a/lib/ui/widgets/platform_page.dart b/lib/ui/widgets/platform_page.dart
 new file mode 100644
-index 0000000..c6be1e4
+index 0000000..dd63398
 --- /dev/null
 +++ b/lib/ui/widgets/platform_page.dart
-@@ -0,0 +1,469 @@
+@@ -0,0 +1,471 @@
 +import 'package:flutter/material.dart';
 +
 +import '../../data/models/aggregated_item.dart';
@@ -9916,6 +10130,8 @@ index 0000000..c6be1e4
 +          ),
 +        ),
 +        child: ListView(
++          // Les rangées suivantes sont prêtes avant d'arriver à l'écran.
++          cacheExtent: 600,
 +          padding: EdgeInsets.only(bottom: _isTab && !tv ? 140 : 48),
 +          children: [
 +            if (_isTab && featured.isNotEmpty) ...[
@@ -9966,7 +10182,7 @@ index 0000000..c6be1e4
 +                ),
 +              )
 +            else
-+              SectionRows(
++              ...SectionRows(
 +                sections: sections,
 +                imageUrlFor: imageUrlFor,
 +                onTap: onTap,
@@ -9981,7 +10197,7 @@ index 0000000..c6be1e4
 +                        trailerFor: trailerFor!,
 +                        onOpen: onTap,
 +                      ),
-+              ),
++              ).rows(),
 +          ],
 +        ),
 +      ),
@@ -10523,10 +10739,10 @@ index 0000000..30fafc5
 +}
 diff --git a/lib/ui/widgets/routed_rows.dart b/lib/ui/widgets/routed_rows.dart
 new file mode 100644
-index 0000000..1450862
+index 0000000..8f82a9d
 --- /dev/null
 +++ b/lib/ui/widgets/routed_rows.dart
-@@ -0,0 +1,157 @@
+@@ -0,0 +1,159 @@
 +import 'package:flutter/material.dart';
 +
 +import '../../data/models/aggregated_item.dart';
@@ -10563,10 +10779,14 @@ index 0000000..1450862
 +  });
 +
 +  @override
-+  Widget build(BuildContext context) {
-+    return Column(
-+      crossAxisAlignment: CrossAxisAlignment.stretch,
-+      children: [
++  Widget build(BuildContext context) => Column(
++    crossAxisAlignment: CrossAxisAlignment.stretch,
++    children: rows(),
++  );
++
++  /// Une rangée par élément : posées telles quelles dans une liste, seules
++  /// celles proches de l'écran sont construites.
++  List<Widget> rows() => [
 +        for (final section in sections)
 +          if (section.items.isNotEmpty)
 +            if (section.title.toLowerCase().contains('top 10'))
@@ -10583,9 +10803,7 @@ index 0000000..1450862
 +              )
 +            else
 +              _posters(section),
-+      ],
-+    );
-+  }
++  ];
 +
 +  Widget _posters(RowSection section) {
 +    // Les images des bibliothèques sont en largeur, pas en affiche.
