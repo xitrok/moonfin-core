@@ -7423,7 +7423,7 @@ index 81d030d..9f9c4bb 100644
      _getIt<AutoDownloadService>().onEpisodeStopped(item.serverId);
    }
 diff --git a/lib/ui/screens/home/home_screen.dart b/lib/ui/screens/home/home_screen.dart
-index ce6dd2c..998e771 100644
+index ce6dd2c..8da08d2 100644
 --- a/lib/ui/screens/home/home_screen.dart
 +++ b/lib/ui/screens/home/home_screen.dart
 @@ -79,6 +79,12 @@ import '../../widgets/info_area.dart';
@@ -7451,10 +7451,42 @@ index ce6dd2c..998e771 100644
      _computeRowPeek(rows, rowExtents, posterSize);
      // A peeking row already sits well below the info area, so it needs no band
      // reserved for it.
-@@ -2770,7 +2779,60 @@ class HomeRowListState extends State<HomeRowList>
+@@ -2770,7 +2779,96 @@ class HomeRowListState extends State<HomeRowList>
      };
    }
  
++  /// La bande-annonce YouTube d'un titre du serveur, sinon la première
++  /// trouvée sur YouTube.
++  Future<String?> _trailerIdFor(AggregatedItem item) async {
++    try {
++      var links = item.rawData['RemoteTrailers'] as List?;
++      if ((links == null || links.isEmpty) && item.serverId != 'seerr') {
++        final factory = GetIt.instance<MediaServerClientFactory>();
++        final client =
++            factory.getClientIfExists(item.serverId) ??
++            GetIt.instance<MediaServerClient>();
++        final full = await client.itemsApi.getItem(item.id);
++        links = full['RemoteTrailers'] as List?;
++      }
++      for (final link in links ?? const []) {
++        final url = link is Map ? link['Url'] as String? : null;
++        final id = url == null
++            ? null
++            : YouTubeStreamResolver.extractVideoId(url);
++        if (id != null) return id;
++      }
++      final found = await YouTubeStreamResolver.searchTrailer(
++        item.name,
++        year: (item.rawData['ProductionYear'] as num?)?.toInt(),
++      );
++      return found == null
++          ? null
++          : YouTubeStreamResolver.extractVideoId(found);
++    } catch (_) {
++      return null;
++    }
++  }
++
 +  /// Téléphone tenu droit : la bannière est le carrousel d'affiches.
 +  bool get _posterBar =>
 +      PlatformDetection.useMobileUi &&
@@ -7479,6 +7511,8 @@ index ce6dd2c..998e771 100644
 +          }
 +          return FeaturedCarousel(
 +            title: '',
++            trailerFor: _trailerIdFor,
++            isActive: () => homeSection.value == '',
 +            items: [
 +              for (final slide in slides.values.take(6))
 +                AggregatedItem(
@@ -7487,6 +7521,8 @@ index ce6dd2c..998e771 100644
 +                  rawData: {
 +                    'Name': slide.title,
 +                    'Overview': slide.overview,
++                    'ProductionYear': slide.year,
++                    'RemoteTrailers': slide.remoteTrailers,
 +                  },
 +                ),
 +            ],
@@ -7512,7 +7548,7 @@ index ce6dd2c..998e771 100644
      final size = MediaQuery.sizeOf(context);
      final screenHeight = size.height;
      final screenWidth = size.width;
-@@ -2809,6 +2871,7 @@ class HomeRowListState extends State<HomeRowList>
+@@ -2809,6 +2907,7 @@ class HomeRowListState extends State<HomeRowList>
    /// The bar's slot with no row peeking: its height, plus the top bar Banner
    /// starts below or the room Aya keeps around its frame.
    double _mediaBarSlot() {
@@ -7520,7 +7556,7 @@ index ce6dd2c..998e771 100644
      final height = _mediaBarHeight();
      if (_isBannerMode()) return height + topBarInset(context, widget.prefs);
      if (_isAyaMode()) {
-@@ -2850,6 +2913,7 @@ class HomeRowListState extends State<HomeRowList>
+@@ -2850,6 +2949,7 @@ class HomeRowListState extends State<HomeRowList>
          : prefs.get(UserPreferences.mediaBarRowPeek) &&
                UserPreferences.mediaBarModeAllowsRowPeek(mode);
      if (!peeks ||
@@ -7528,7 +7564,7 @@ index ce6dd2c..998e771 100644
          expandedHomeRows(prefs) ||
          !_isMediaBarIncluded() ||
          rows.isEmpty) {
-@@ -5060,6 +5124,508 @@ class HomeRowListState extends State<HomeRowList>
+@@ -5060,6 +5160,510 @@ class HomeRowListState extends State<HomeRowList>
      );
    }
  
@@ -7676,6 +7712,8 @@ index ce6dd2c..998e771 100644
 +                trending.data ?? const [],
 +                auto.data ?? const [],
 +              ),
++              trailerFor: _trailerIdFor,
++              isActive: () => homeSection.value == section,
 +              featuredImageUrlFor: (item) => widget.viewModel
 +                  .imageApiForServer(item.serverId)
 +                  .getPrimaryImageUrl(item.id, maxWidth: 1200),
@@ -8037,7 +8075,7 @@ index ce6dd2c..998e771 100644
    String _localizedRowTitle(HomeRow row, AppLocalizations l10n) {
      final merge = widget.prefs.effectiveMergeContinueWatchingNextUp;
      return localizeHomeRowTitle(
-@@ -5095,6 +5661,7 @@ class HomeRowListState extends State<HomeRowList>
+@@ -5095,6 +5699,7 @@ class HomeRowListState extends State<HomeRowList>
        } catch (_) {}
        final source = rowConfig['source'] as String? ?? 'imdb';
        final type = rowConfig['type'] as String? ?? 'user_list';
@@ -8045,7 +8083,7 @@ index ce6dd2c..998e771 100644
        final sourceLabel = switch (source) {
          'imdb' => 'IMDb',
          'tmdb' => 'TMDB',
-@@ -5198,6 +5765,23 @@ class HomeRowListState extends State<HomeRowList>
+@@ -5198,6 +5803,23 @@ class HomeRowListState extends State<HomeRowList>
  
    @override
    Widget build(BuildContext context) {
@@ -8069,7 +8107,7 @@ index ce6dd2c..998e771 100644
      final list = _buildRows(context);
      final topBar = widget.topBar;
      if (topBar == null) return list;
-@@ -5485,6 +6069,7 @@ class HomeRowListState extends State<HomeRowList>
+@@ -5485,6 +6107,7 @@ class HomeRowListState extends State<HomeRowList>
                    ),
                    itemBuilder: (context, index) {
                      if (includeMediaBar && index == 0) {
@@ -8077,7 +8115,7 @@ index ce6dd2c..998e771 100644
                        return ValueListenableBuilder<bool>(
                          valueListenable: _mediaBarVisibleNotifier,
                          builder: (context, mediaBarVisible, _) {
-@@ -5600,7 +6185,8 @@ class HomeRowListState extends State<HomeRowList>
+@@ -5600,7 +6223,8 @@ class HomeRowListState extends State<HomeRowList>
                      if (reuseRows &&
                          kept != null &&
                          identical(kept.row, row) &&
@@ -8087,7 +8125,7 @@ index ce6dd2c..998e771 100644
                        return kept.widget;
                      }
                      final l10n = AppLocalizations.of(context);
-@@ -5642,6 +6228,38 @@ class HomeRowListState extends State<HomeRowList>
+@@ -5642,6 +6266,38 @@ class HomeRowListState extends State<HomeRowList>
                          posterSize: posterSize,
                          rowIndex: rowIndex,
                        );
@@ -8126,7 +8164,7 @@ index ce6dd2c..998e771 100644
                      } else {
                        rowChild = _buildMediaRow(
                          row: row,
-@@ -5657,18 +6275,36 @@ class HomeRowListState extends State<HomeRowList>
+@@ -5657,18 +6313,36 @@ class HomeRowListState extends State<HomeRowList>
                      }
  
                      final contentHeight = _rowContentHeight(row, posterSize, prefs);
@@ -8606,16 +8644,20 @@ index 12200f3..4726d20 100644
          if (tab == BottomNavTab.libraries) {
 diff --git a/lib/ui/widgets/featured_carousel.dart b/lib/ui/widgets/featured_carousel.dart
 new file mode 100644
-index 0000000..051aedf
+index 0000000..742d3b3
 --- /dev/null
 +++ b/lib/ui/widgets/featured_carousel.dart
-@@ -0,0 +1,164 @@
+@@ -0,0 +1,316 @@
 +import 'dart:async';
 +
 +import 'package:flutter/material.dart';
 +
 +import '../../data/models/aggregated_item.dart';
++import '../../util/platform_detection.dart';
++import '../navigation/app_router.dart';
++import '../navigation/destinations.dart';
 +import 'bounded_network_image.dart';
++import 'web_youtube_trailer.dart';
 +
 +/// Grandes affiches qui défilent sur toute la largeur, très légèrement
 +/// recadrées en haut et en bas pour prendre moins de place.
@@ -8627,12 +8669,20 @@ index 0000000..051aedf
 +  /// Titre de l'onglet, écrit par-dessus le haut de l'affiche.
 +  final String title;
 +
++  /// L'identifiant YouTube de la bande-annonce, ou null s'il n'y en a pas.
++  final Future<String?> Function(AggregatedItem item)? trailerFor;
++
++  /// Faux quand le carrousel est caché derrière un autre onglet.
++  final bool Function()? isActive;
++
 +  const FeaturedCarousel({
 +    super.key,
 +    required this.items,
 +    required this.imageUrlFor,
 +    required this.onTap,
 +    required this.title,
++    this.trailerFor,
++    this.isActive,
 +  });
 +
 +  @override
@@ -8642,12 +8692,81 @@ index 0000000..051aedf
 +class _FeaturedCarouselState extends State<FeaturedCarousel> {
 +  final _controller = PageController();
 +  Timer? _timer;
++  Timer? _trailerDelay;
++  Timer? _watch;
 +  int _page = 0;
++
++  /// La bande-annonce chargée, visible seulement une fois qu'elle joue.
++  String? _videoId;
++  bool _videoPlaying = false;
++  bool _muted = true;
++  int _request = 0;
 +
 +  @override
 +  void initState() {
 +    super.initState();
 +    _restartTimer();
++    _armTrailer();
++    // Coupe la bande-annonce dès que le carrousel n'est plus à l'écran.
++    _watch = Timer.periodic(const Duration(milliseconds: 400), (_) {
++      if (!mounted) return;
++      final visible = _visible();
++      if (!visible && (_videoId != null || _trailerDelay != null)) {
++        _stopTrailer();
++      } else if (visible && _videoId == null && _trailerDelay == null) {
++        _armTrailer();
++      }
++    });
++  }
++
++  /// Dernière affiche pour laquelle on a déjà cherché : pas de second essai.
++  String? _triedId;
++
++  bool _visible() {
++    if (widget.isActive?.call() == false) return false;
++    if (ModalRoute.of(context)?.isCurrent == false) return false;
++    final path = appRouter.routerDelegate.currentConfiguration.uri.path;
++    if (!path.startsWith(Destinations.home)) return false;
++    final state = WidgetsBinding.instance.lifecycleState;
++    if (state != null && state != AppLifecycleState.resumed) return false;
++    final box = context.findRenderObject();
++    if (box is! RenderBox || !box.hasSize) return false;
++    // Encore au moins la moitié de l'affiche à l'écran.
++    return box.localToGlobal(Offset.zero).dy > -box.size.height * 0.4;
++  }
++
++  void _armTrailer() {
++    final trailerFor = widget.trailerFor;
++    if (trailerFor == null || !PlatformDetection.isMobile) return;
++    if (widget.items.isEmpty) return;
++    final item = widget.items[_page.clamp(0, widget.items.length - 1)];
++    if (_triedId == item.id) return;
++    final request = ++_request;
++    _trailerDelay?.cancel();
++    _trailerDelay = Timer(const Duration(milliseconds: 2500), () async {
++      if (!mounted || !_visible()) {
++        _trailerDelay = null;
++        return;
++      }
++      _triedId = item.id;
++      final videoId = await trailerFor(item);
++      if (!mounted || request != _request || videoId == null) return;
++      setState(() => _videoId = videoId);
++    });
++  }
++
++  void _stopTrailer() {
++    _request++;
++    _trailerDelay?.cancel();
++    _trailerDelay = null;
++    _triedId = null;
++    if (_videoId != null && mounted) {
++      setState(() {
++        _videoId = null;
++        _videoPlaying = false;
++      });
++      _restartTimer();
++    }
 +  }
 +
 +  /// Relancé à chaque changement d'image, pour laisser 6 s après un glissement.
@@ -8666,6 +8785,8 @@ index 0000000..051aedf
 +  @override
 +  void dispose() {
 +    _timer?.cancel();
++    _trailerDelay?.cancel();
++    _watch?.cancel();
 +    _controller.dispose();
 +    super.dispose();
 +  }
@@ -8685,11 +8806,14 @@ index 0000000..051aedf
 +                controller: _controller,
 +                itemCount: widget.items.length,
 +                onPageChanged: (page) {
++                  _stopTrailer();
 +                  setState(() => _page = page);
 +                  _restartTimer();
++                  _armTrailer();
 +                },
 +                itemBuilder: (_, index) => _slide(widget.items[index]),
 +              ),
++              if (_videoId case final videoId?) _trailer(videoId),
 +              // Ombre en haut pour lire l'heure et le titre.
 +              const IgnorePointer(
 +                child: DecoratedBox(
@@ -8759,6 +8883,72 @@ index 0000000..051aedf
 +    );
 +  }
 +
++  /// La vidéo garde son format 16/9 sur l'affiche assombrie : rien n'est
++  /// zoomé. Les gestes la traversent : glisser change d'affiche, toucher ouvre
++  /// la fiche. Seul le bouton du son les arrête.
++  Widget _trailer(String videoId) {
++    return AnimatedOpacity(
++      opacity: _videoPlaying ? 1 : 0,
++      duration: const Duration(milliseconds: 400),
++      child: Stack(
++        fit: StackFit.expand,
++        children: [
++          IgnorePointer(
++            child: ColoredBox(
++              color: const Color(0xD9000000),
++              child: Center(
++                child: AspectRatio(
++                  aspectRatio: 16 / 9,
++                  child: WebYouTubeTrailer(
++                    key: ValueKey(videoId),
++                    videoId: videoId,
++                    muted: _muted,
++                    loop: false,
++                    ignorePointer: true,
++                    onPlaybackStarted: () {
++                      if (!mounted) return;
++                      // La vidéo en cours ne doit pas être coupée par le
++                      // défilement automatique.
++                      _timer?.cancel();
++                      setState(() => _videoPlaying = true);
++                    },
++                    onCompleted: _afterTrailer,
++                    onAutoplayFailed: _afterTrailer,
++                    onEmbeddedUnavailable: _afterTrailer,
++                    autoplayTimeout: const Duration(seconds: 8),
++                  ),
++                ),
++              ),
++            ),
++          ),
++          Positioned(
++            right: 12,
++            bottom: 12,
++            child: IconButton(
++              onPressed: () => setState(() => _muted = !_muted),
++              style: IconButton.styleFrom(backgroundColor: Colors.black54),
++              icon: Icon(
++                _muted ? Icons.volume_off : Icons.volume_up,
++                color: Colors.white,
++              ),
++            ),
++          ),
++        ],
++      ),
++    );
++  }
++
++  /// Fin ou échec : retour à l'affiche, et le défilement reprend.
++  void _afterTrailer() {
++    if (!mounted) return;
++    setState(() {
++      _videoId = null;
++      _videoPlaying = false;
++    });
++    _trailerDelay = null;
++    _restartTimer();
++  }
++
 +  Widget _slide(AggregatedItem item) {
 +    return GestureDetector(
 +      onTap: () => widget.onTap(item),
@@ -8776,10 +8966,10 @@ index 0000000..051aedf
 +}
 diff --git a/lib/ui/widgets/platform_page.dart b/lib/ui/widgets/platform_page.dart
 new file mode 100644
-index 0000000..12655c5
+index 0000000..0cde393
 --- /dev/null
 +++ b/lib/ui/widgets/platform_page.dart
-@@ -0,0 +1,322 @@
+@@ -0,0 +1,329 @@
 +import 'package:flutter/material.dart';
 +
 +import '../../data/models/aggregated_item.dart';
@@ -8806,6 +8996,9 @@ index 0000000..12655c5
 +  final List<AggregatedItem> featured;
 +  final String Function(AggregatedItem item)? featuredImageUrlFor;
 +
++  final Future<String?> Function(AggregatedItem item)? trailerFor;
++  final bool Function()? isActive;
++
 +  const PlatformPage({
 +    super.key,
 +    this.logoAsset,
@@ -8820,6 +9013,8 @@ index 0000000..12655c5
 +    required this.onSeeAll,
 +    this.featured = const [],
 +    this.featuredImageUrlFor,
++    this.trailerFor,
++    this.isActive,
 +  });
 +
 +  /// Une page d'onglet n'a ni bouton de fermeture ni compteur.
@@ -8858,6 +9053,8 @@ index 0000000..12655c5
 +                items: featured,
 +                imageUrlFor: featuredImageUrlFor!,
 +                onTap: onTap,
++                trailerFor: trailerFor,
++                isActive: isActive,
 +              ),
 +              const SizedBox(height: 14),
 +            ] else
