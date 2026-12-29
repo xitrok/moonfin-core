@@ -7437,12 +7437,82 @@ index 0000000..a9e3d0f
 +    return items;
 +  }
 +}
+diff --git a/lib/data/services/library_index_store.dart b/lib/data/services/library_index_store.dart
+new file mode 100644
+index 0000000..40b0656
+--- /dev/null
++++ b/lib/data/services/library_index_store.dart
+@@ -0,0 +1,64 @@
++import 'dart:convert';
++import 'dart:io';
++import 'dart:isolate';
++
++import 'package:flutter/foundation.dart';
++import 'package:path_provider/path_provider.dart';
++
++import '../../util/platform_detection.dart';
++
++/// Garde sur l'appareil la liste des titres du serveur (identifiant TMDB ou
++/// IMDb vers identifiant Jellyfin), pour ne plus l'attendre à chaque lancement.
++class LibraryIndexStore {
++  static const _maxAge = Duration(days: 14);
++
++  static Future<String> _path() async {
++    final dir = PlatformDetection.isAppleTV
++        ? await getApplicationCacheDirectory()
++        : await getApplicationSupportDirectory();
++    return '${dir.path}/library_index.json';
++  }
++
++  /// La liste gardée pour [scope] (serveur et profil), ou null.
++  static Future<Map<String, String>?> read(String scope) async {
++    if (kIsWeb) return null;
++    try {
++      return await _decode(await _path(), scope);
++    } catch (_) {
++      return null;
++    }
++  }
++
++  static Future<void> write(String scope, Map<String, String> index) async {
++    if (kIsWeb) return;
++    try {
++      await _encode(await _path(), {
++        'scope': scope,
++        'savedAt': DateTime.now().millisecondsSinceEpoch,
++        'index': index,
++      });
++    } catch (_) {}
++  }
++
++  static Future<Map<String, String>?> _decode(String path, String scope) {
++    final maxAge = _maxAge.inMilliseconds;
++    return Isolate.run(() {
++      final file = File(path);
++      if (!file.existsSync()) return null;
++      final data = jsonDecode(file.readAsStringSync());
++      if (data is! Map || data['scope'] != scope) return null;
++      final age =
++          DateTime.now().millisecondsSinceEpoch - (data['savedAt'] as int);
++      if (age < 0 || age > maxAge) return null;
++      final index = Map<String, String>.from(data['index'] as Map);
++      return index.isEmpty ? null : index;
++    });
++  }
++
++  static Future<void> _encode(String path, Map<String, Object> data) =>
++      Isolate.run(
++        () => File(
++          path,
++        ).writeAsBytesSync(JsonUtf8Encoder().convert(data), flush: true),
++      );
++}
 diff --git a/lib/data/services/platform_cards_store.dart b/lib/data/services/platform_cards_store.dart
 new file mode 100644
-index 0000000..83ca252
+index 0000000..2724e30
 --- /dev/null
 +++ b/lib/data/services/platform_cards_store.dart
-@@ -0,0 +1,92 @@
+@@ -0,0 +1,94 @@
 +import 'dart:convert';
 +import 'dart:io';
 +import 'dart:isolate';
@@ -7487,6 +7557,8 @@ index 0000000..83ca252
 +      for (final entry in (data['lists'] as Map).entries) {
 +        lists['${entry.key}'] = [
 +          for (final item in entry.value as List)
++            // Gardés sans affiche par une version d'avant.
++            if (item['serverId'] != 'seerr')
 +            AggregatedItem(
 +              id: item['id'] as String,
 +              serverId: item['serverId'] as String,
@@ -7536,7 +7608,7 @@ index 0000000..83ca252
 +      );
 +}
 diff --git a/lib/data/services/row_data_source.dart b/lib/data/services/row_data_source.dart
-index bd1abb1..035a1dc 100644
+index bd1abb1..c7847cc 100644
 --- a/lib/data/services/row_data_source.dart
 +++ b/lib/data/services/row_data_source.dart
 @@ -6,6 +6,8 @@ import 'package:server_core/server_core.dart';
@@ -7548,7 +7620,15 @@ index bd1abb1..035a1dc 100644
  import '../../preference/home_section_config.dart';
  import '../../preference/user_preferences.dart';
  import '../../preference/preference_constants.dart';
-@@ -2714,22 +2716,26 @@ class RowDataSource {
+@@ -28,6 +30,7 @@ import '../utils/studio_row_page.dart';
+ import 'package:flutter/foundation.dart';
+ import '../repositories/seerr_repository.dart';
+ import '../repositories/user_views_repository.dart';
++import 'library_index_store.dart';
+ import 'library_scope_service.dart';
+ import '../../preference/seerr_preferences.dart';
+ import '../viewmodels/live_tv_guide_view_model.dart';
+@@ -2714,22 +2717,26 @@ class RowDataSource {
        debugPrint('[RowDataSource] Matching an outside list to the library failed: $e');
        return items;
      }
@@ -7588,12 +7668,13 @@ index bd1abb1..035a1dc 100644
      ];
    }
  
-@@ -2810,11 +2816,18 @@ class RowDataSource {
+@@ -2810,28 +2817,74 @@ class RowDataSource {
          DateTime.now().difference(held.at) < _libraryIndexTtl) {
        return held.index;
      }
+-    final index = _readLibraryIndex();
 +    final offline = shouldUseOfflineCatalog();
-     final index = _readLibraryIndex();
++    final index = _openLibraryIndex(scope);
      _libraryIndex = (scope: scope, at: DateTime.now(), index: index);
 -    unawaited(index.then<void>((_) {}, onError: (Object _) {
 +    void drop() {
@@ -7609,6 +7690,98 @@ index bd1abb1..035a1dc 100644
      return index;
    }
  
++  /// La liste gardée sur l'appareil sert tout de suite, pendant qu'une neuve
++  /// est lue sur le serveur. Sans elle, il faut attendre le serveur.
++  Future<Map<String, String>> _openLibraryIndex(String scope) async {
++    Future<Map<String, String>> readAndSave() async {
++      final offline = shouldUseOfflineCatalog();
++      final index = await _readLibraryIndex();
++      if (index.isNotEmpty && !offline && !shouldUseOfflineCatalog()) {
++        unawaited(LibraryIndexStore.write(scope, index));
++      }
++      return index;
++    }
++
++    final saved = await LibraryIndexStore.read(scope);
++    if (saved == null) return readAndSave();
++    unawaited(
++      readAndSave().then<void>((index) {
++        if (index.isEmpty || _libraryIndex?.scope != scope) return;
++        _libraryIndex = (
++          scope: scope,
++          at: DateTime.now(),
++          index: Future.value(index),
++        );
++      }, onError: (Object _) {}),
++    );
++    return saved;
++  }
++
+   Future<Map<String, String>> _readLibraryIndex() async {
+     final index = <String, String>{};
+-    for (var start = 0;; start += _libraryIndexPage) {
+-      final response = await _client.itemsApi.getItems(
+-        recursive: true,
+-        includeItemTypes: const ['Movie', 'Series'],
+-        // Keep movies inside collections visible so their provider ids enter the index.
+-        collapseBoxSetItems: false,
+-        fields: 'ProviderIds',
+-        imageTypeLimit: 0,
+-        startIndex: start,
+-        limit: _libraryIndexPage,
+-        enableTotalRecordCount: false,
+-      );
++    var limit = _libraryIndexPage;
++    var failures = 0;
++    var start = 0;
++    while (true) {
++      final Map<String, dynamic> response;
++      try {
++        response = await _client.itemsApi.getItems(
++          recursive: true,
++          includeItemTypes: const ['Movie', 'Series'],
++          // Keep movies inside collections visible so their provider ids enter the index.
++          collapseBoxSetItems: false,
++          fields: 'ProviderIds',
++          imageTypeLimit: 0,
++          startIndex: start,
++          limit: limit,
++          enableTotalRecordCount: false,
++        );
++      } catch (_) {
++        // Le serveur est lent : on redemande de plus petits morceaux.
++        if (++failures > 3) rethrow;
++        limit = 250;
++        await Future<void>.delayed(const Duration(seconds: 1));
++        continue;
++      }
+       final page = response['Items'] as List? ?? const [];
+       for (final raw in page) {
+         if (raw is! Map || raw['Id'] == null) continue;
+@@ -2839,7 +2892,8 @@ class RowDataSource {
+           index.putIfAbsent(key, () => raw['Id'].toString());
+         }
+       }
+-      if (page.length < _libraryIndexPage) return index;
++      if (page.length < limit) return index;
++      start += limit;
+     }
+   }
+ 
+@@ -2850,11 +2904,12 @@ class RowDataSource {
+     List<String> values,
+     Future<Map<String, dynamic>> Function(List<String> batch) request,
+   ) async {
+-    Future<List> attempt(List<String> batch) async {
++    Future<List> attempt(List<String> batch, {bool again = true}) async {
+       try {
+         return (await request(batch))['Items'] as List? ?? const [];
+       } catch (e) {
+         debugPrint('[RowDataSource] Library copies for an outside list failed: $e');
++        if (again) return attempt(batch, again: false);
+         return const [];
+       }
+     }
 diff --git a/lib/data/services/series_resume.dart b/lib/data/services/series_resume.dart
 new file mode 100644
 index 0000000..b532734
@@ -7915,7 +8088,7 @@ index 2a15623..b61bcec 100644
      }
    }
 diff --git a/lib/ui/screens/home/home_screen.dart b/lib/ui/screens/home/home_screen.dart
-index ce6dd2c..c11b512 100644
+index ce6dd2c..5eae42d 100644
 --- a/lib/ui/screens/home/home_screen.dart
 +++ b/lib/ui/screens/home/home_screen.dart
 @@ -30,6 +30,9 @@ import '../../../data/repositories/tmdb_repository.dart';
@@ -8241,7 +8414,7 @@ index ce6dd2c..c11b512 100644
      if (_homeContentHasRealFocus()) return false;
      if (event.logicalKey.isBackKey) return false;
  
-@@ -5060,6 +5264,715 @@ class HomeRowListState extends State<HomeRowList>
+@@ -5060,6 +5264,716 @@ class HomeRowListState extends State<HomeRowList>
      );
    }
  
@@ -8346,16 +8519,15 @@ index ce6dd2c..c11b512 100644
 +
 +  /// Prépare Films et Séries une fois l'accueil affiché.
 +  void _warmUpSections(HomeViewModel source) {
-+    _warmUp = Timer(const Duration(seconds: 3), () async {
++    _warmUp = Timer(const Duration(seconds: 6), () async {
 +      for (final section in const ['films', 'series']) {
 +        if (!mounted) return;
 +        await (_autoSections[section] ??= _loadAutoSections(source, section));
 +      }
-+      // Les cartes aussi, l'une après l'autre. Sur la télé, seulement celles
-+      // qui n'ont encore jamais été gardées, pour ne pas la ralentir.
++      // Les cartes aussi, l'une après l'autre, et seulement celles qui n'ont
++      // encore jamais été gardées, pour ne pas surcharger le serveur.
 +      for (final platform in platformCards) {
-+        if (PlatformDetection.isTV &&
-+            await PlatformCardsStore.read(
++        if (await PlatformCardsStore.read(
 +                  platform.match,
 +                  source.cardsOwner,
 +                ) !=
@@ -8607,7 +8779,9 @@ index ce6dd2c..c11b512 100644
 +    ]).then((lists) {
 +      content.finish();
 +      // Une page vide n'est pas gardée : le serveur a pu être coupé.
-+      if (lists.every((list) => list.isEmpty)) {
++      // Pareil sans Top 10 ni titres populaires.
++      if ((content.popular?.isEmpty ?? true) &&
++          (content.charted?.isEmpty ?? true)) {
 +        _platformContents.remove(match);
 +      } else {
 +        unawaited(PlatformCardsStore.write(match, owner, content.toSave()));
@@ -8957,7 +9131,7 @@ index ce6dd2c..c11b512 100644
    String _localizedRowTitle(HomeRow row, AppLocalizations l10n) {
      final merge = widget.prefs.effectiveMergeContinueWatchingNextUp;
      return localizeHomeRowTitle(
-@@ -5095,6 +6008,7 @@ class HomeRowListState extends State<HomeRowList>
+@@ -5095,6 +6009,7 @@ class HomeRowListState extends State<HomeRowList>
        } catch (_) {}
        final source = rowConfig['source'] as String? ?? 'imdb';
        final type = rowConfig['type'] as String? ?? 'user_list';
@@ -8965,7 +9139,7 @@ index ce6dd2c..c11b512 100644
        final sourceLabel = switch (source) {
          'imdb' => 'IMDb',
          'tmdb' => 'TMDB',
-@@ -5196,8 +6110,148 @@ class HomeRowListState extends State<HomeRowList>
+@@ -5196,8 +6111,148 @@ class HomeRowListState extends State<HomeRowList>
      );
    }
  
@@ -9114,7 +9288,7 @@ index ce6dd2c..c11b512 100644
      final list = _buildRows(context);
      final topBar = widget.topBar;
      if (topBar == null) return list;
-@@ -5485,6 +6539,7 @@ class HomeRowListState extends State<HomeRowList>
+@@ -5485,6 +6540,7 @@ class HomeRowListState extends State<HomeRowList>
                    ),
                    itemBuilder: (context, index) {
                      if (includeMediaBar && index == 0) {
@@ -9122,7 +9296,7 @@ index ce6dd2c..c11b512 100644
                        return ValueListenableBuilder<bool>(
                          valueListenable: _mediaBarVisibleNotifier,
                          builder: (context, mediaBarVisible, _) {
-@@ -5600,7 +6655,8 @@ class HomeRowListState extends State<HomeRowList>
+@@ -5600,7 +6656,8 @@ class HomeRowListState extends State<HomeRowList>
                      if (reuseRows &&
                          kept != null &&
                          identical(kept.row, row) &&
@@ -9132,7 +9306,7 @@ index ce6dd2c..c11b512 100644
                        return kept.widget;
                      }
                      final l10n = AppLocalizations.of(context);
-@@ -5642,6 +6698,38 @@ class HomeRowListState extends State<HomeRowList>
+@@ -5642,6 +6699,38 @@ class HomeRowListState extends State<HomeRowList>
                          posterSize: posterSize,
                          rowIndex: rowIndex,
                        );
@@ -9171,7 +9345,7 @@ index ce6dd2c..c11b512 100644
                      } else {
                        rowChild = _buildMediaRow(
                          row: row,
-@@ -5657,18 +6745,36 @@ class HomeRowListState extends State<HomeRowList>
+@@ -5657,18 +6746,36 @@ class HomeRowListState extends State<HomeRowList>
                      }
  
                      final contentHeight = _rowContentHeight(row, posterSize, prefs);
@@ -9210,7 +9384,7 @@ index ce6dd2c..c11b512 100644
                      final shownRowChild = rowsFadeForTrailer
                          ? ListenableBuilder(
                              listenable:
-@@ -6413,7 +7519,10 @@ class HomeRowListState extends State<HomeRowList>
+@@ -6413,7 +7520,10 @@ class HomeRowListState extends State<HomeRowList>
          ? (_rowGlide(rowIndex)..growth = v2FocusedWidth - v2PortraitWidth)
          : null;
  
@@ -9222,7 +9396,7 @@ index ce6dd2c..c11b512 100644
          ? [...row.items, _seeAllItem]
          : row.items;
  
-@@ -6481,12 +7590,13 @@ class HomeRowListState extends State<HomeRowList>
+@@ -6481,12 +7591,13 @@ class HomeRowListState extends State<HomeRowList>
              item,
              widget.prefs.resolveMediaPreviewMode(),
            );
@@ -9238,7 +9412,7 @@ index ce6dd2c..c11b512 100644
              widget.viewModel.loadMoreForRow(rowIndex);
            }
          },
-@@ -6854,7 +7964,8 @@ class HomeRowListState extends State<HomeRowList>
+@@ -6854,7 +7965,8 @@ class HomeRowListState extends State<HomeRowList>
                            _primeV2FocusedRatings(item);
                          }
                        }
@@ -9248,7 +9422,7 @@ index ce6dd2c..c11b512 100644
                          _schedulePreview(item, delay: _previewStartDelay, rowIndex: rowIndex);
                        } else {
                          _finishSharedPreview();
-@@ -6935,7 +8046,9 @@ class HomeRowListState extends State<HomeRowList>
+@@ -6935,7 +8047,9 @@ class HomeRowListState extends State<HomeRowList>
                                  detailsWidth: modernDetailsWidth(
                                    controller: rowController,
                                    index: idx,
@@ -9259,7 +9433,7 @@ index ce6dd2c..c11b512 100644
                                    itemExtent: firstCardWidth,
                                    itemSpacing: itemSpacing,
                                    // A gliding card is still growing here, so
-@@ -7372,7 +8485,34 @@ class HomeRowListState extends State<HomeRowList>
+@@ -7372,7 +8486,34 @@ class HomeRowListState extends State<HomeRowList>
        _showsCalendarSeeAll(row, prefs) ||
        (row.items.isNotEmpty && homeRowSeeAllTarget(row) != null);
  
@@ -9295,7 +9469,7 @@ index ce6dd2c..c11b512 100644
      if (route != null && mounted) context.push(route);
    }
 diff --git a/lib/ui/screens/home/home_view_model.dart b/lib/ui/screens/home/home_view_model.dart
-index a50f66e..8229a37 100644
+index a50f66e..63705c0 100644
 --- a/lib/ui/screens/home/home_view_model.dart
 +++ b/lib/ui/screens/home/home_view_model.dart
 @@ -1,4 +1,7 @@
@@ -9438,7 +9612,7 @@ index a50f66e..8229a37 100644
      final index = _rows.indexWhere((r) => r.id == row.id);
      if (index < 0) return;
      _rows = List.of(_rows);
-@@ -2749,6 +2784,245 @@ class HomeViewModel extends ChangeNotifier implements HomeRowSource {
+@@ -2749,8 +2784,256 @@ class HomeViewModel extends ChangeNotifier implements HomeRowSource {
      notifyListeners();
    }
  
@@ -9462,7 +9636,7 @@ index a50f66e..8229a37 100644
 +        maxAge: CustomExternalListsService.cacheMaxAge,
 +      );
 +      if (items.isEmpty) items = await service.fetchCustomRow(config);
-+      return await _externalListCards(items);
++      return await _ownedCards(items);
 +    } catch (_) {
 +      return const [];
 +    }
@@ -9471,7 +9645,7 @@ index a50f66e..8229a37 100644
 +  /// Les tendances JustWatch d'une plateforme présentes sur le serveur.
 +  Future<List<AggregatedItem>> justWatchItems(String platform) async {
 +    try {
-+      return await _externalListCards(await JustWatchCharts.trending(platform));
++      return await _ownedCards(await JustWatchCharts.trending(platform));
 +    } catch (_) {
 +      return const [];
 +    }
@@ -9521,7 +9695,7 @@ index a50f66e..8229a37 100644
 +          maxAge: CustomExternalListsService.cacheMaxAge,
 +        );
 +        if (items.isEmpty) items = await service.fetchCustomRow(config);
-+        return await _externalListCards(items);
++        return await _ownedCards(items);
 +      } catch (_) {
 +        return const [];
 +      }
@@ -9683,7 +9857,18 @@ index a50f66e..8229a37 100644
 +
    /// The cards of an IMDb or TMDB chart row: outside entries, with the titles
    /// the library has swapped for their library copies.
++  /// Seulement les titres retrouvés sur le serveur : les autres n'ont pas
++  /// d'affiche ici.
++  Future<List<AggregatedItem>> _ownedCards(
++    List<ImdbExternalListItem> items,
++  ) async => [
++    for (final item in await _externalListCards(items))
++      if (item.serverId != 'seerr') item,
++  ];
++
    Future<List<AggregatedItem>> _externalListCards(
+     List<ImdbExternalListItem> items,
+   ) => _dataSource.withLibraryCopies(_serverId, [
 diff --git a/lib/ui/widgets/bottom_nav/bottom_nav_destinations.dart b/lib/ui/widgets/bottom_nav/bottom_nav_destinations.dart
 index 27b06fb..6349b7f 100644
 --- a/lib/ui/widgets/bottom_nav/bottom_nav_destinations.dart
