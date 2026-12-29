@@ -8719,7 +8719,7 @@ index 12200f3..4726d20 100644
          if (tab == BottomNavTab.libraries) {
 diff --git a/lib/ui/widgets/featured_carousel.dart b/lib/ui/widgets/featured_carousel.dart
 new file mode 100644
-index 0000000..e49567e
+index 0000000..bc0b880
 --- /dev/null
 +++ b/lib/ui/widgets/featured_carousel.dart
 @@ -0,0 +1,352 @@
@@ -9001,8 +9001,8 @@ index 0000000..e49567e
 +  /// la fiche. Seul le bouton du son les arrête.
 +  Widget _trailer(String videoId) {
 +    return AnimatedOpacity(
-+      // Jamais 0 : la vue web doit être affichée pour démarrer la lecture.
-+      opacity: _videoPlaying ? 1 : 0.02,
++      // Affichée tout de suite : une vue web cachée peut ne pas démarrer.
++      opacity: 1,
 +      duration: const Duration(milliseconds: 400),
 +      child: Stack(
 +        fit: StackFit.expand,
@@ -9533,6 +9533,157 @@ index 0000000..cdb811d
 +    );
 +  }
 +}
+diff --git a/lib/ui/widgets/profile_backdrop.dart b/lib/ui/widgets/profile_backdrop.dart
+new file mode 100644
+index 0000000..30fafc5
+--- /dev/null
++++ b/lib/ui/widgets/profile_backdrop.dart
+@@ -0,0 +1,145 @@
++import 'dart:async';
++
++import 'package:flutter/material.dart';
++import 'package:get_it/get_it.dart';
++import 'package:server_core/server_core.dart';
++
++/// Grande image d'un film ou d'une série du serveur, qui change toute seule
++/// derrière le choix du profil. Rien n'est enregistré dans l'appli.
++class ProfileBackdrop extends StatefulWidget {
++  /// Où finit l'image : le titre est posé juste au-dessus.
++  final Alignment titleAlignment;
++  final EdgeInsets titlePadding;
++  final double titleSize;
++
++  const ProfileBackdrop({
++    super.key,
++    required this.titleAlignment,
++    required this.titlePadding,
++    required this.titleSize,
++  });
++
++  @override
++  State<ProfileBackdrop> createState() => _ProfileBackdropState();
++}
++
++class _ProfileBackdropState extends State<ProfileBackdrop> {
++  final _slides = <({String url, String name, String details})>[];
++  Timer? _timer;
++  int _index = 0;
++
++  @override
++  void initState() {
++    super.initState();
++    unawaited(_load());
++  }
++
++  Future<void> _load() async {
++    if (!GetIt.instance.isRegistered<MediaServerClient>()) return;
++    try {
++      final client = GetIt.instance<MediaServerClient>();
++      final data = await client.itemsApi.getItems(
++        includeItemTypes: const ['Movie', 'Series'],
++        recursive: true,
++        sortBy: 'Random',
++        limit: 20,
++        fields: 'Genres',
++      );
++      for (final raw in (data['Items'] as List? ?? const []).whereType<Map>()) {
++        final id = raw['Id']?.toString();
++        final tags = raw['BackdropImageTags'];
++        if (id == null || tags is! List || tags.isEmpty) continue;
++        final genres = (raw['Genres'] as List?)?.take(2) ?? const [];
++        _slides.add((
++          url: client.imageApi.getBackdropImageUrl(
++            id,
++            maxWidth: 1280,
++            tag: tags.first.toString(),
++          ),
++          name: raw['Name']?.toString() ?? '',
++          details: [
++            ...genres.map((g) => g.toString()),
++            if (raw['ProductionYear'] != null) '${raw['ProductionYear']}',
++          ].join(' • '),
++        ));
++      }
++    } catch (_) {
++      return;
++    }
++    if (!mounted || _slides.isEmpty) return;
++    setState(() {});
++    _timer = Timer.periodic(const Duration(seconds: 6), (_) {
++      if (mounted) setState(() => _index = (_index + 1) % _slides.length);
++    });
++  }
++
++  @override
++  void dispose() {
++    _timer?.cancel();
++    super.dispose();
++  }
++
++  @override
++  Widget build(BuildContext context) {
++    if (_slides.isEmpty) return const SizedBox.shrink();
++    final slide = _slides[_index];
++    const shadow = [Shadow(color: Colors.black, blurRadius: 10)];
++    return IgnorePointer(
++      child: AnimatedSwitcher(
++        duration: const Duration(milliseconds: 700),
++        child: Stack(
++          key: ValueKey(slide.url),
++          fit: StackFit.expand,
++          children: [
++            Image.network(
++              slide.url,
++              fit: BoxFit.cover,
++              errorBuilder: (_, _, _) => const SizedBox.shrink(),
++            ),
++            const DecoratedBox(
++              decoration: BoxDecoration(
++                gradient: LinearGradient(
++                  begin: Alignment.topCenter,
++                  end: Alignment.bottomCenter,
++                  colors: [Color(0x33000000), Color(0x22000000), Colors.black],
++                  stops: [0.0, 0.55, 1.0],
++                ),
++              ),
++            ),
++            Align(
++              alignment: widget.titleAlignment,
++              child: Padding(
++                padding: widget.titlePadding,
++                child: Column(
++                  mainAxisSize: MainAxisSize.min,
++                  children: [
++                    Text(
++                      slide.name,
++                      maxLines: 2,
++                      textAlign: TextAlign.center,
++                      overflow: TextOverflow.ellipsis,
++                      style: TextStyle(
++                        color: Colors.white,
++                        fontSize: widget.titleSize,
++                        fontWeight: FontWeight.w900,
++                        shadows: shadow,
++                      ),
++                    ),
++                    Text(
++                      slide.details,
++                      style: const TextStyle(
++                        color: Colors.white70,
++                        fontSize: 13,
++                        shadows: shadow,
++                      ),
++                    ),
++                  ],
++                ),
++              ),
++            ),
++          ],
++        ),
++      ),
++    );
++  }
++}
 diff --git a/lib/ui/widgets/routed_rows.dart b/lib/ui/widgets/routed_rows.dart
 new file mode 100644
 index 0000000..8d0b2a4
@@ -9805,131 +9956,45 @@ index 0000000..1dc88c1
 +}
 diff --git a/lib/ui/widgets/trailer_popup.dart b/lib/ui/widgets/trailer_popup.dart
 new file mode 100644
-index 0000000..b1077a1
+index 0000000..da81ae7
 --- /dev/null
 +++ b/lib/ui/widgets/trailer_popup.dart
-@@ -0,0 +1,115 @@
+@@ -0,0 +1,29 @@
 +import 'package:flutter/material.dart';
++import 'package:go_router/go_router.dart';
 +
 +import '../../data/models/aggregated_item.dart';
-+import 'focus/context_action.dart';
-+import 'trailer_video.dart';
++import '../../util/detail_trailer.dart';
++import '../navigation/destinations.dart';
 +
-+/// Bande-annonce en grand, ouverte en maintenant le doigt sur une affiche.
++/// Appui long sur une affiche : lance la bande-annonce avec le même écran de
++/// lecture que la fiche du film.
 +Future<void> showTrailerPopup(
 +  BuildContext context, {
 +  required AggregatedItem item,
 +  required Future<String?> Function(AggregatedItem item) trailerFor,
 +  required void Function(AggregatedItem item) onOpen,
 +}) async {
-+  final open = await showDialog<bool>(
-+    context: context,
-+    useRootNavigator: false,
-+    barrierColor: Colors.black87,
-+    builder: (_) => _TrailerPopup(item: item, videoId: trailerFor(item)),
-+  );
-+  if (open == true) onOpen(item);
-+}
-+
-+class _TrailerPopup extends StatefulWidget {
-+  final AggregatedItem item;
-+  final Future<String?> videoId;
-+
-+  const _TrailerPopup({required this.item, required this.videoId});
-+
-+  @override
-+  State<_TrailerPopup> createState() => _TrailerPopupState();
-+}
-+
-+class _TrailerPopupState extends State<_TrailerPopup> {
-+  bool _muted = false;
-+  String? _error;
-+
-+  void _fail(String message) {
-+    if (mounted) setState(() => _error = message);
-+  }
-+
-+  Widget _message(String text) => Center(
-+    child: Text(text, style: const TextStyle(color: Colors.white70)),
-+  );
-+
-+  @override
-+  Widget build(BuildContext context) {
-+    return Dialog(
-+      backgroundColor: const Color(0xFF111116),
-+      insetPadding: const EdgeInsets.symmetric(horizontal: 12),
-+      clipBehavior: Clip.antiAlias,
-+      child: Column(
-+        mainAxisSize: MainAxisSize.min,
-+        children: [
-+          AspectRatio(
-+            aspectRatio: 16 / 9,
-+            child: ColoredBox(
-+              color: Colors.black,
-+              child: FutureBuilder<String?>(
-+                future: widget.videoId,
-+                builder: (context, snapshot) {
-+                  if (_error case final error?) return _message(error);
-+                  if (snapshot.connectionState != ConnectionState.done) {
-+                    return _message('Chargement de la bande-annonce…');
-+                  }
-+                  final videoId = snapshot.data;
-+                  if (videoId == null) return _message('Pas de bande-annonce');
-+                  return TrailerVideo(
-+                    videoId: videoId,
-+                    muted: _muted,
-+                    onStarted: () {},
-+                    onCompleted: () {},
-+                    onFailed: _fail,
-+                  );
-+                },
-+              ),
-+            ),
-+          ),
-+          Padding(
-+            padding: const EdgeInsets.fromLTRB(16, 8, 8, 8),
-+            child: Row(
-+              children: [
-+                Expanded(
-+                  child: Text(
-+                    widget.item.name,
-+                    maxLines: 1,
-+                    overflow: TextOverflow.ellipsis,
-+                    style: const TextStyle(
-+                      color: Colors.white,
-+                      fontWeight: FontWeight.bold,
-+                    ),
-+                  ),
-+                ),
-+                IconButton(
-+                  onPressed: () => setState(() => _muted = !_muted),
-+                  icon: Icon(
-+                    _muted ? Icons.volume_off : Icons.volume_up,
-+                    color: Colors.white,
-+                  ),
-+                ),
-+                TextButton(
-+                  onPressed: () => openTrailerOnYouTube(widget.item),
-+                  child: const Text('YouTube'),
-+                ),
-+                TextButton(
-+                  onPressed: () => Navigator.of(context).pop(true),
-+                  child: const Text('Voir la fiche'),
-+                ),
-+              ],
-+            ),
-+          ),
-+        ],
-+      ),
++  final messenger = ScaffoldMessenger.maybeOf(context);
++  final videoId = await trailerFor(item);
++  if (!context.mounted) return;
++  if (videoId == null) {
++    messenger?.showSnackBar(
++      const SnackBar(content: Text('Pas de bande-annonce')),
 +    );
++    return;
 +  }
++  final url = 'https://www.youtube.com/watch?v=$videoId';
++  if (opensTrailersExternally() && await launchTrailerExternally(url)) return;
++  if (!context.mounted) return;
++  await context.push(Destinations.trailer(url: url));
 +}
 diff --git a/lib/ui/widgets/trailer_video.dart b/lib/ui/widgets/trailer_video.dart
 new file mode 100644
-index 0000000..c9cce8d
+index 0000000..4b0f70f
 --- /dev/null
 +++ b/lib/ui/widgets/trailer_video.dart
-@@ -0,0 +1,155 @@
+@@ -0,0 +1,157 @@
 +import 'dart:async';
 +
 +import 'package:flutter/material.dart';
@@ -9940,8 +10005,8 @@ index 0000000..c9cce8d
 +import '../../playback/mpv_player_registry.dart';
 +import 'web_youtube_trailer.dart';
 +
-+/// Joue une bande-annonce YouTube avec le lecteur vidéo de l'appli. La page
-+/// web YouTube ne sert qu'en secours.
++/// Joue une bande-annonce comme l'écran de la fiche : la page web YouTube
++/// d'abord, puis le lecteur vidéo de l'appli si elle ne démarre pas.
 +class TrailerVideo extends StatefulWidget {
 +  final String videoId;
 +  final bool muted;
@@ -9968,13 +10033,7 @@ index 0000000..c9cce8d
 +  final _subscriptions = <StreamSubscription<Object?>>[];
 +  Timer? _timeout;
 +  bool _started = false;
-+  bool _useWeb = false;
-+
-+  @override
-+  void initState() {
-+    super.initState();
-+    unawaited(_open());
-+  }
++  bool _useWeb = true;
 +
 +  Future<void> _open() async {
 +    try {
@@ -9982,7 +10041,7 @@ index 0000000..c9cce8d
 +        widget.videoId,
 +      ).timeout(const Duration(seconds: 10), onTimeout: () => null);
 +      if (!mounted) return;
-+      if (stream == null || stream.url.isEmpty) return _fallBack();
++      if (stream == null || stream.url.isEmpty) return _fail();
 +      final player = MpvPlayerRegistry.instance.create(
 +        configuration: const PlayerConfiguration(libass: false),
 +      );
@@ -10002,7 +10061,7 @@ index 0000000..c9cce8d
 +        }),
 +      );
 +      setState(() => _controller = controller);
-+      _timeout = Timer(const Duration(seconds: 10), _fallBack);
++      _timeout = Timer(const Duration(seconds: 12), _fail);
 +      await YouTubeStreamResolver.preferAudioLanguage(
 +        player,
 +        stream.audioLanguage,
@@ -10011,22 +10070,28 @@ index 0000000..c9cce8d
 +        player,
 +        stream.url,
 +        youTube: true,
-+        headers: YouTubeStreamResolver.youtubeHeaders,
 +        maxHeight: 720,
 +        audioLanguage: stream.audioLanguage,
 +      );
-+      if (!mounted || _useWeb) return;
++      if (!mounted || _player != player) return;
 +      await player.setVolume(widget.muted ? 0 : 100);
 +      await player.open(media);
 +    } catch (_) {
-+      _fallBack();
++      _fail();
 +    }
 +  }
 +
++  /// La page web n'a pas démarré : on passe au lecteur de l'appli.
 +  void _fallBack() {
-+    if (!mounted || _useWeb || _started) return;
++    if (!mounted || !_useWeb || _started) return;
++    setState(() => _useWeb = false);
++    unawaited(_open());
++  }
++
++  void _fail() {
++    if (!mounted || _started) return;
 +    _release();
-+    setState(() => _useWeb = true);
++    widget.onFailed('La vidéo n’a pas démarré');
 +  }
 +
 +  void _release() {
@@ -10066,12 +10131,14 @@ index 0000000..c9cce8d
 +        muted: widget.muted,
 +        loop: false,
 +        ignorePointer: true,
-+        onPlaybackStarted: widget.onStarted,
++        onPlaybackStarted: () {
++          _started = true;
++          widget.onStarted();
++        },
 +        onCompleted: widget.onCompleted,
-+        onAutoplayFailed: () => widget.onFailed('La vidéo n’a pas démarré'),
-+        onEmbeddedUnavailable: () =>
-+            widget.onFailed('Vidéo bloquée par YouTube'),
-+        autoplayTimeout: const Duration(seconds: 12),
++        onAutoplayFailed: _fallBack,
++        onEmbeddedUnavailable: _fallBack,
++        autoplayTimeout: const Duration(seconds: 7),
 +      );
 +    }
 +    final controller = _controller;
@@ -10086,10 +10153,124 @@ index 0000000..c9cce8d
 +  }
 +}
 diff --git a/lib/ui/widgets/user_menu_dialog.dart b/lib/ui/widgets/user_menu_dialog.dart
-index bbf93df..b37714c 100644
+index bbf93df..a7c1560 100644
 --- a/lib/ui/widgets/user_menu_dialog.dart
 +++ b/lib/ui/widgets/user_menu_dialog.dart
-@@ -656,77 +656,229 @@ class _AccountDialogState extends State<_AccountDialog> {
+@@ -35,6 +35,7 @@ import 'overlay_sheet.dart';
+ import 'pin_entry_dialog.dart';
+ import 'remote_control_dialog.dart';
+ import 'settings/settings_panel.dart';
++import 'profile_backdrop.dart';
+ import 'profile_carousel.dart';
+ import 'focus/menu_action_row.dart';
+ import 'focus/focus_theme.dart';
+@@ -571,8 +572,103 @@ class _AccountDialogState extends State<_AccountDialog> {
+   }
+ 
+   @override
+-  Widget build(BuildContext context) =>
+-      PlatformDetection.useMobileUi ? _buildSheet(context) : _buildWide(context);
++  Widget build(BuildContext context) => PlatformDetection.useMobileUi
++      ? _buildSheet(context)
++      : PlatformDetection.isTV
++      ? _buildTv(context)
++      : _buildWide(context);
++
++  /// Télé : les profils à gauche, une grande affiche du serveur à droite.
++  Widget _buildTv(BuildContext context) {
++    final active = _activeAccount;
++    return Material(
++      color: const Color(0xFF070708),
++      child: Stack(
++        children: [
++          const Positioned(
++            left: 280,
++            top: 0,
++            right: 0,
++            bottom: 0,
++            child: ProfileBackdrop(
++              titleAlignment: Alignment.bottomRight,
++              titlePadding: EdgeInsets.fromLTRB(40, 0, 48, 40),
++              titleSize: 32,
++            ),
++          ),
++          // Fondu entre la liste et l'image.
++          const Positioned(
++            left: 280,
++            top: 0,
++            bottom: 0,
++            width: 240,
++            child: IgnorePointer(
++              child: DecoratedBox(
++                decoration: BoxDecoration(
++                  gradient: LinearGradient(
++                    colors: [Color(0xFF070708), Color(0x00070708)],
++                  ),
++                ),
++              ),
++            ),
++          ),
++          Positioned(
++            left: 0,
++            top: 0,
++            bottom: 0,
++            width: 360,
++            child: SafeArea(
++              child: Column(
++                children: [
++                  const SizedBox(height: 24),
++                  if (active != null)
++                    Text(
++                      active.server.name.toUpperCase(),
++                      style: TextStyle(
++                        color: Theme.of(context).colorScheme.primary,
++                        fontSize: 22,
++                        fontWeight: FontWeight.w900,
++                        letterSpacing: 3,
++                      ),
++                    ),
++                  const Text(
++                    'Choisir un profil',
++                    style: TextStyle(color: Colors.white, fontSize: 15),
++                  ),
++                  Expanded(
++                    child: SingleChildScrollView(
++                      padding: const EdgeInsets.symmetric(vertical: 16),
++                      child: Column(
++                        children: [
++                          for (final account in _accounts)
++                            _TvProfile(
++                              name: account.user.name,
++                              imageUrl: _avatarUrl(account),
++                              focusNode: _isActive(account)
++                                  ? _carouselFocus
++                                  : null,
++                              onPressed: () => _switchAccount(account),
++                            ),
++                          _TvProfile(name: 'Ajouter', onPressed: _addUser),
++                          const SizedBox(height: 16),
++                          Wrap(
++                            alignment: WrapAlignment.center,
++                            spacing: 8,
++                            runSpacing: 8,
++                            children: _buildActions(compact: true),
++                          ),
++                        ],
++                      ),
++                    ),
++                  ),
++                ],
++              ),
++            ),
++          ),
++        ],
++      ),
++    );
++  }
+ 
+   Widget _buildWide(BuildContext context) {
+     final l10n = AppLocalizations.of(context);
+@@ -656,77 +752,245 @@ class _AccountDialogState extends State<_AccountDialog> {
      );
    }
  
@@ -10105,13 +10286,26 @@ index bbf93df..b37714c 100644
        top: false,
 -      child: SingleChildScrollView(
 -        padding: const EdgeInsets.fromLTRB(16, 0, 16, 16),
+-        child: Column(
+-          mainAxisSize: MainAxisSize.min,
 +      child: SizedBox(
 +        height: MediaQuery.sizeOf(context).height * 0.85,
-         child: Column(
--          mainAxisSize: MainAxisSize.min,
++        child: Stack(
            children: [
 -            Row(
--              children: [
++            const Positioned(
++              left: 0,
++              right: 0,
++              top: 0,
++              height: 270,
++              child: ProfileBackdrop(
++                titleAlignment: Alignment.bottomCenter,
++                titlePadding: EdgeInsets.fromLTRB(20, 0, 20, 8),
++                titleSize: 24,
++              ),
++            ),
++            Column(
+               children: [
 -                Expanded(
 -                  child: Text(
 -                    l10n.switchUser,
@@ -10159,7 +10353,8 @@ index bbf93df..b37714c 100644
 +                  letterSpacing: 3,
 +                ),
 +              ),
-+            const SizedBox(height: 16),
++            // Laisse voir l'affiche.
++            const SizedBox(height: 200),
 +            Text(
 +              'Qui regarde ?',
 +              style: TextStyle(
@@ -10202,15 +10397,6 @@ index bbf93df..b37714c 100644
 +                    },
 +                  ),
 +                ),
-+              ),
-+            ),
-+            Padding(
-+              padding: const EdgeInsets.fromLTRB(16, 8, 16, 16),
-+              child: Wrap(
-+                alignment: WrapAlignment.center,
-+                spacing: 8,
-+                runSpacing: 8,
-+                children: _buildActions(compact: true),
                ),
 -              const SizedBox(height: 24),
 -            ],
@@ -10228,6 +10414,17 @@ index bbf93df..b37714c 100644
 -                    ? l10n.continueAsUser(selected.user.name)
 -                    : l10n.switchToUser(selected.user.name),
 -                onPressed: _busy || _pictureBusy
++            Padding(
++              padding: const EdgeInsets.fromLTRB(16, 8, 16, 16),
++              child: Wrap(
++                alignment: WrapAlignment.center,
++                spacing: 8,
++                runSpacing: 8,
++                children: _buildActions(compact: true),
++              ),
++            ),
++              ],
++            ),
 +          ],
 +        ),
 +      ),
@@ -10375,6 +10572,133 @@ index bbf93df..b37714c 100644
              ),
            ],
          ),
+@@ -1207,3 +1471,126 @@ class _PictureMenu extends StatelessWidget {
+     );
+   }
+ }
++
++/// Un profil de la liste télé : il grossit et montre son nom quand la
++/// télécommande est dessus.
++class _TvProfile extends StatefulWidget {
++  const _TvProfile({
++    required this.name,
++    required this.onPressed,
++    this.imageUrl,
++    this.focusNode,
++  });
++
++  final String name;
++  final String? imageUrl;
++  final FocusNode? focusNode;
++  final VoidCallback onPressed;
++
++  @override
++  State<_TvProfile> createState() => _TvProfileState();
++}
++
++class _TvProfileState extends State<_TvProfile> {
++  bool _focused = false;
++
++  @override
++  Widget build(BuildContext context) {
++    final size = _focused ? 92.0 : 66.0;
++    final url = widget.imageUrl;
++    final add = widget.name == 'Ajouter' && url == null;
++    return Focus(
++      focusNode: widget.focusNode,
++      onFocusChange: (focused) {
++        setState(() => _focused = focused);
++        if (focused) {
++          Scrollable.ensureVisible(
++            context,
++            alignment: 0.5,
++            duration: const Duration(milliseconds: 150),
++          );
++        }
++      },
++      onKeyEvent: (_, event) {
++        if (event is KeyDownEvent &&
++            (event.logicalKey == LogicalKeyboardKey.select ||
++                event.logicalKey == LogicalKeyboardKey.enter)) {
++          widget.onPressed();
++          return KeyEventResult.handled;
++        }
++        return KeyEventResult.ignored;
++      },
++      child: GestureDetector(
++        onTap: widget.onPressed,
++        child: Padding(
++          padding: const EdgeInsets.symmetric(vertical: 6),
++          child: Row(
++            children: [
++              SizedBox(
++                width: 180,
++                child: Center(
++                  child: AnimatedContainer(
++                    duration: const Duration(milliseconds: 150),
++                    width: size,
++                    height: size,
++                    clipBehavior: Clip.antiAlias,
++                    decoration: BoxDecoration(
++                      color: add
++                          ? Colors.white10
++                          : Theme.of(context).colorScheme.primary,
++                      borderRadius: BorderRadius.circular(10),
++                    ),
++                    foregroundDecoration: _focused
++                        ? BoxDecoration(
++                            borderRadius: BorderRadius.circular(10),
++                            border: Border.all(color: Colors.white, width: 4),
++                          )
++                        : null,
++                    child: Stack(
++                      fit: StackFit.expand,
++                      children: [
++                        Center(
++                          child: add
++                              ? const Icon(Icons.add, color: Colors.white70)
++                              : Text(
++                                  widget.name.isEmpty
++                                      ? '?'
++                                      : widget.name.characters.first
++                                            .toUpperCase(),
++                                  style: const TextStyle(
++                                    color: Colors.white,
++                                    fontSize: 28,
++                                    fontWeight: FontWeight.w800,
++                                  ),
++                                ),
++                        ),
++                        if (url != null)
++                          Image.network(
++                            url,
++                            fit: BoxFit.cover,
++                            errorBuilder: (_, _, _) => const SizedBox.shrink(),
++                          ),
++                      ],
++                    ),
++                  ),
++                ),
++              ),
++              Expanded(
++                child: Text(
++                  _focused ? widget.name : '',
++                  maxLines: 1,
++                  overflow: TextOverflow.ellipsis,
++                  style: const TextStyle(
++                    color: Colors.white,
++                    fontSize: 22,
++                    fontWeight: FontWeight.w700,
++                  ),
++                ),
++              ),
++            ],
++          ),
++        ),
++      ),
++    );
++  }
++}
 diff --git a/pubspec.yaml b/pubspec.yaml
 index eb6b540..1c6fe90 100644
 --- a/pubspec.yaml
