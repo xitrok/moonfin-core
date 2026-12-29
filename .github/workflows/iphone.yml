@@ -4,7 +4,12 @@ permissions:
   contents: write
 jobs:
   ipa:
-    runs-on: xcode-27
+    # Deux sortes de Mac à la fois : il suffit qu'une seule réussisse.
+    strategy:
+      fail-fast: false
+      matrix:
+        mac: [xcode-27, macos-26]
+    runs-on: ${{ matrix.mac }}
     timeout-minutes: 90
     steps:
       - uses: actions/checkout@v5
@@ -12,9 +17,9 @@ jobs:
         with:
           flutter-version: 3.50.4
       - run: |
-          if [ -d /Applications/Xcode_27.2.app ]; then
-            sudo xcode-select -s /Applications/Xcode_27.2.app/Contents/Developer
-          fi
+          XCODE=$(ls -d /Applications/Xcode*.app | grep -vi beta | sort -V | tail -1)
+          if [ -d /Applications/Xcode_27.2.app ]; then XCODE=/Applications/Xcode_27.2.app; fi
+          sudo xcode-select -s "$XCODE/Contents/Developer"
           xcodebuild -version
       - run: git apply mes-modifs.patch
       - run: flutter pub get
