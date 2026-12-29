@@ -1,0 +1,47 @@
+version: 2.1
+jobs:
+  ipa:
+    macos:
+      xcode: "27.2"
+    resource_class: m4pro.medium
+    environment:
+      LANG: en_US.UTF-8
+    steps:
+      - checkout
+      - run:
+          name: Mes modifications
+          command: git apply mes-modifs.patch
+      - run:
+          name: Flutter
+          command: |
+            git clone --depth 1 -b 3.50.4 https://github.com/flutter/flutter.git "$HOME/flutter"
+            echo 'export PATH="$HOME/flutter/bin:$PATH"' >> "$BASH_ENV"
+            export PATH="$HOME/flutter/bin:$PATH"
+            flutter --version
+            pod --version || brew install cocoapods
+      - run:
+          name: Dependances
+          command: flutter pub get
+      - run:
+          name: Coeurs de jeux
+          command: |
+            chmod +x ios/game_host/fetch_cores.sh ios/game_host/wrap_frameworks.sh
+            ./ios/game_host/fetch_cores.sh
+            ./ios/game_host/wrap_frameworks.sh
+      - run:
+          name: Fabrication IPA
+          no_output_timeout: 40m
+          command: |
+            flutter build ipa --release --no-codesign --dart-define=DISTRIBUTION_CHANNEL=ios_unsigned
+            APP=$(find build/ios/archive -type d -path '*/Products/Applications/*.app' | head -1)
+            test -n "$APP"
+            mkdir -p Payload
+            cp -R "$APP" Payload/
+            zip -qry Moonfin_unsigned.ipa Payload
+      - store_artifacts:
+          path: Moonfin_unsigned.ipa
+          destination: Moonfin_unsigned.ipa
+workflows:
+  iphone:
+    jobs:
+      - ipa
