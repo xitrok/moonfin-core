@@ -7046,10 +7046,10 @@ HcmV?d00001
 
 diff --git a/lib/data/services/home_transfer.dart b/lib/data/services/home_transfer.dart
 new file mode 100644
-index 0000000..947531f
+index 0000000..e89586b
 --- /dev/null
 +++ b/lib/data/services/home_transfer.dart
-@@ -0,0 +1,99 @@
+@@ -0,0 +1,126 @@
 +import 'dart:convert';
 +
 +import 'package:get_it/get_it.dart';
@@ -7094,6 +7094,33 @@ index 0000000..947531f
 +  UserPreferences.imdbLowestRatedMoviesEnabled,
 +  ...UserPreferences.tmdbSectionEnabled.values,
 +];
++
++/// Copie l'accueil d'un autre compte de cet appareil vers le compte actif.
++/// Les clés personnelles ne sont pas copiées. Faux si l'autre n'a rien réglé.
++Future<bool> copyHomeFromAccount(String serverId, String userId) async {
++  try {
++    final prefs = GetIt.instance<UserPreferences>();
++    final home = prefs.getForAccount(
++      UserPreferences.homeSectionsJson,
++      serverId,
++      userId,
++    );
++    if (home.isEmpty) return false;
++    for (final pref in _texts) {
++      if (pref.key == UserPreferences.mdblistApiKey.key ||
++          pref.key == UserPreferences.tmdbApiKey.key) {
++        continue;
++      }
++      await prefs.set(pref, prefs.getForAccount(pref, serverId, userId));
++    }
++    for (final pref in _switches) {
++      await prefs.set(pref, prefs.getForAccount(pref, serverId, userId));
++    }
++    return true;
++  } catch (_) {
++    return false;
++  }
++}
 +
 +/// Depuis le téléphone. Vrai si le serveur a bien gardé la copie.
 +Future<bool> sendHomeToTv() async {
@@ -7390,10 +7417,19 @@ index 0000000..a9e3d0f
 +  }
 +}
 diff --git a/lib/data/services/row_data_source.dart b/lib/data/services/row_data_source.dart
-index bd1abb1..717fd2b 100644
+index bd1abb1..035a1dc 100644
 --- a/lib/data/services/row_data_source.dart
 +++ b/lib/data/services/row_data_source.dart
-@@ -2714,22 +2714,26 @@ class RowDataSource {
+@@ -6,6 +6,8 @@ import 'package:server_core/server_core.dart';
+ import 'package:dio/dio.dart';
+ import 'package:collection/collection.dart';
+ 
++import '../offline/connectivity_aware_media_server_client.dart'
++    show shouldUseOfflineCatalog;
+ import '../../preference/home_section_config.dart';
+ import '../../preference/user_preferences.dart';
+ import '../../preference/preference_constants.dart';
+@@ -2714,22 +2716,26 @@ class RowDataSource {
        debugPrint('[RowDataSource] Matching an outside list to the library failed: $e');
        return items;
      }
@@ -7431,6 +7467,27 @@ index bd1abb1..717fd2b 100644
 +        else if (_client.serverType != ServerType.jellyfin)
 +          items[i],
      ];
+   }
+ 
+@@ -2810,11 +2816,18 @@ class RowDataSource {
+         DateTime.now().difference(held.at) < _libraryIndexTtl) {
+       return held.index;
+     }
++    final offline = shouldUseOfflineCatalog();
+     final index = _readLibraryIndex();
+     _libraryIndex = (scope: scope, at: DateTime.now(), index: index);
+-    unawaited(index.then<void>((_) {}, onError: (Object _) {
++    void drop() {
+       if (identical(_libraryIndex?.index, index)) _libraryIndex = null;
+-    }));
++    }
++
++    // Une liste vide, ou lue pendant une coupure, viderait toutes les rangées
++    // pendant 30 minutes : on la relit au prochain chargement.
++    unawaited(index.then<void>((titles) {
++      if (titles.isEmpty || offline || shouldUseOfflineCatalog()) drop();
++    }, onError: (Object _) => drop()));
+     return index;
    }
  
 diff --git a/lib/data/services/series_resume.dart b/lib/data/services/series_resume.dart
@@ -7576,8 +7633,21 @@ index 81d030d..9f9c4bb 100644
    if (item.type == 'Episode' && _getIt.isRegistered<AutoDownloadService>()) {
      _getIt<AutoDownloadService>().onEpisodeStopped(item.serverId);
    }
+diff --git a/lib/ui/screens/auth/startup_screen.dart b/lib/ui/screens/auth/startup_screen.dart
+index 2a15623..b61bcec 100644
+--- a/lib/ui/screens/auth/startup_screen.dart
++++ b/lib/ui/screens/auth/startup_screen.dart
+@@ -78,7 +78,7 @@ class _StartupScreenState extends State<StartupScreen>
+         (cameOnline || connectivity.serverReachable) &&
+         GetIt.instance.isRegistered<MediaServerClient>()) {
+       try {
+-        await connectivity.recheckNow(budget: const Duration(seconds: 2));
++        await connectivity.recheckNow(budget: const Duration(seconds: 8));
+       } catch (_) {}
+     }
+   }
 diff --git a/lib/ui/screens/home/home_screen.dart b/lib/ui/screens/home/home_screen.dart
-index ce6dd2c..d898adc 100644
+index ce6dd2c..107de11 100644
 --- a/lib/ui/screens/home/home_screen.dart
 +++ b/lib/ui/screens/home/home_screen.dart
 @@ -30,6 +30,8 @@ import '../../../data/repositories/tmdb_repository.dart';
@@ -7776,7 +7846,7 @@ index ce6dd2c..d898adc 100644
      if (_homeContentHasRealFocus()) return false;
      if (event.logicalKey.isBackKey) return false;
  
-@@ -5060,6 +5159,514 @@ class HomeRowListState extends State<HomeRowList>
+@@ -5060,6 +5159,522 @@ class HomeRowListState extends State<HomeRowList>
      );
    }
  
@@ -7832,6 +7902,13 @@ index ce6dd2c..d898adc 100644
 +    return cached.$2;
 +  }
 +
++  /// Une réponse vide n'est pas gardée : le serveur a pu être coupé.
++  Future<List<AggregatedItem>> _loadTrending(HomeViewModel source) async {
++    final items = await source.weeklyTrending();
++    if (items.isEmpty) _featuredTrending = null;
++    return items;
++  }
++
 +  /// Les rangées automatiques des onglets Films et Séries, sans aucune liste.
 +  Future<List<RowSection>> _loadAutoSections(
 +    HomeViewModel source,
@@ -7857,6 +7934,7 @@ index ce6dd2c..d898adc 100644
 +    ]);
 +    if (external[0].isNotEmpty) items[0] = external[0];
 +    if (external[1].isNotEmpty) items[2] = external[1];
++    if (items.every((list) => list.isEmpty)) _autoSections.remove(section);
 +    return [
 +      for (var i = 0; i < rows.length; i++)
 +        (title: rows[i].$1, items: items[i]),
@@ -7904,7 +7982,7 @@ index ce6dd2c..d898adc 100644
 +              section,
 +            ),
 +            builder: (context, auto) => FutureBuilder<List<AggregatedItem>>(
-+              future: _featuredTrending ??= source.weeklyTrending(),
++              future: _featuredTrending ??= _loadTrending(source),
 +              builder: (context, trending) => PlatformPage(
 +              title: title,
 +              color: films ? const Color(0xFF1E1233) : const Color(0xFF0B2A2C),
@@ -8291,7 +8369,7 @@ index ce6dd2c..d898adc 100644
    String _localizedRowTitle(HomeRow row, AppLocalizations l10n) {
      final merge = widget.prefs.effectiveMergeContinueWatchingNextUp;
      return localizeHomeRowTitle(
-@@ -5095,6 +5702,7 @@ class HomeRowListState extends State<HomeRowList>
+@@ -5095,6 +5710,7 @@ class HomeRowListState extends State<HomeRowList>
        } catch (_) {}
        final source = rowConfig['source'] as String? ?? 'imdb';
        final type = rowConfig['type'] as String? ?? 'user_list';
@@ -8299,7 +8377,7 @@ index ce6dd2c..d898adc 100644
        final sourceLabel = switch (source) {
          'imdb' => 'IMDb',
          'tmdb' => 'TMDB',
-@@ -5196,8 +5804,140 @@ class HomeRowListState extends State<HomeRowList>
+@@ -5196,8 +5812,140 @@ class HomeRowListState extends State<HomeRowList>
      );
    }
  
@@ -8349,7 +8427,7 @@ index ce6dd2c..d898adc 100644
 +        final rows = source.rows;
 +        _loadRouted(source, rows);
 +        return FutureBuilder<List<AggregatedItem>>(
-+          future: _featuredTrending ??= source.weeklyTrending(),
++          future: _featuredTrending ??= _loadTrending(source),
 +          builder: (context, snapshot) {
 +            final trending = snapshot.data ?? const <AggregatedItem>[];
 +            List<AggregatedItem> ofType(String type) => [
@@ -8440,7 +8518,7 @@ index ce6dd2c..d898adc 100644
      final list = _buildRows(context);
      final topBar = widget.topBar;
      if (topBar == null) return list;
-@@ -5485,6 +6225,7 @@ class HomeRowListState extends State<HomeRowList>
+@@ -5485,6 +6233,7 @@ class HomeRowListState extends State<HomeRowList>
                    ),
                    itemBuilder: (context, index) {
                      if (includeMediaBar && index == 0) {
@@ -8448,7 +8526,7 @@ index ce6dd2c..d898adc 100644
                        return ValueListenableBuilder<bool>(
                          valueListenable: _mediaBarVisibleNotifier,
                          builder: (context, mediaBarVisible, _) {
-@@ -5600,7 +6341,8 @@ class HomeRowListState extends State<HomeRowList>
+@@ -5600,7 +6349,8 @@ class HomeRowListState extends State<HomeRowList>
                      if (reuseRows &&
                          kept != null &&
                          identical(kept.row, row) &&
@@ -8458,7 +8536,7 @@ index ce6dd2c..d898adc 100644
                        return kept.widget;
                      }
                      final l10n = AppLocalizations.of(context);
-@@ -5642,6 +6384,38 @@ class HomeRowListState extends State<HomeRowList>
+@@ -5642,6 +6392,38 @@ class HomeRowListState extends State<HomeRowList>
                          posterSize: posterSize,
                          rowIndex: rowIndex,
                        );
@@ -8497,7 +8575,7 @@ index ce6dd2c..d898adc 100644
                      } else {
                        rowChild = _buildMediaRow(
                          row: row,
-@@ -5657,18 +6431,36 @@ class HomeRowListState extends State<HomeRowList>
+@@ -5657,18 +6439,36 @@ class HomeRowListState extends State<HomeRowList>
                      }
  
                      final contentHeight = _rowContentHeight(row, posterSize, prefs);
@@ -8536,7 +8614,7 @@ index ce6dd2c..d898adc 100644
                      final shownRowChild = rowsFadeForTrailer
                          ? ListenableBuilder(
                              listenable:
-@@ -6481,7 +7273,8 @@ class HomeRowListState extends State<HomeRowList>
+@@ -6481,7 +7281,8 @@ class HomeRowListState extends State<HomeRowList>
              item,
              widget.prefs.resolveMediaPreviewMode(),
            );
@@ -8546,7 +8624,7 @@ index ce6dd2c..d898adc 100644
              _schedulePreview(item, delay: _previewStartDelay, rowIndex: rowIndex);
            } else {
              _finishSharedPreview();
-@@ -6854,7 +7647,8 @@ class HomeRowListState extends State<HomeRowList>
+@@ -6854,7 +7655,8 @@ class HomeRowListState extends State<HomeRowList>
                            _primeV2FocusedRatings(item);
                          }
                        }
@@ -10241,10 +10319,10 @@ index 0000000..30fafc5
 +}
 diff --git a/lib/ui/widgets/routed_rows.dart b/lib/ui/widgets/routed_rows.dart
 new file mode 100644
-index 0000000..8aa5c02
+index 0000000..be45f2f
 --- /dev/null
 +++ b/lib/ui/widgets/routed_rows.dart
-@@ -0,0 +1,113 @@
+@@ -0,0 +1,117 @@
 +import 'package:flutter/material.dart';
 +
 +import '../../data/models/aggregated_item.dart';
@@ -10302,6 +10380,10 @@ index 0000000..8aa5c02
 +  }
 +
 +  Widget _posters(RowSection section) {
++    // Les images des bibliothèques sont en largeur, pas en affiche.
++    final wide = section.items.every(
++      (i) => i.type == 'CollectionFolder' || i.type == 'UserView',
++    );
 +    return Column(
 +      crossAxisAlignment: CrossAxisAlignment.start,
 +      children: [
@@ -10317,7 +10399,7 @@ index 0000000..8aa5c02
 +          ),
 +        ),
 +        SizedBox(
-+          height: large ? 222 : 195,
++          height: wide ? 124 : (large ? 222 : 195),
 +          child: ListView.separated(
 +            scrollDirection: Axis.horizontal,
 +            clipBehavior: PlatformDetection.isTV ? Clip.none : Clip.hardEdge,
@@ -10336,7 +10418,7 @@ index 0000000..8aa5c02
 +                child: ClipRRect(
 +                  borderRadius: BorderRadius.circular(large ? 22 : 14),
 +                  child: SizedBox(
-+                    width: large ? 148 : 130,
++                    width: wide ? 220 : (large ? 148 : 130),
 +                    child: BoundedNetworkImage(
 +                      imageUrl: imageUrlFor(item),
 +                      fit: BoxFit.cover,
@@ -11035,7 +11117,7 @@ index 0000000..a13b3b9
 +  }
 +}
 diff --git a/lib/ui/widgets/user_menu_dialog.dart b/lib/ui/widgets/user_menu_dialog.dart
-index bbf93df..1d1a7c7 100644
+index bbf93df..1be5d51 100644
 --- a/lib/ui/widgets/user_menu_dialog.dart
 +++ b/lib/ui/widgets/user_menu_dialog.dart
 @@ -16,6 +16,7 @@ import '../../auth/repositories/user_repository.dart';
@@ -11054,10 +11136,67 @@ index bbf93df..1d1a7c7 100644
  import 'profile_carousel.dart';
  import 'focus/menu_action_row.dart';
  import 'focus/focus_theme.dart';
-@@ -536,6 +538,21 @@ class _AccountDialogState extends State<_AccountDialog> {
+@@ -343,6 +345,50 @@ class _AccountDialogState extends State<_AccountDialog> {
+     return '$base&tag=$tag';
+   }
+ 
++  /// Un autre compte du même serveur : ses rangées marchent aussi ici.
++  bool _sameServerAsActive(_StoredAccount account) =>
++      !_isActive(account) && account.server.id == _activeAccount?.server.id;
++
++  /// Remplace les rangées du compte actif par celles d'un autre.
++  Future<void> _copyHome() async {
++    final messenger = ScaffoldMessenger.maybeOf(context);
++    final chosen = await showDialog<_StoredAccount>(
++      context: context,
++      builder: (dialogContext) => SimpleDialog(
++        title: Text(
++          "Remplacer l'accueil de ${_activeAccount?.user.name ?? ''} "
++          'par celui de :',
++        ),
++        children: [
++          for (final (index, account)
++              in _accounts.where(_sameServerAsActive).indexed)
++            ListTile(
++              autofocus: index == 0,
++              title: Text(account.user.name),
++              onTap: () => Navigator.of(dialogContext).pop(account),
++            ),
++          ListTile(
++            title: const Text('Annuler'),
++            onTap: () => Navigator.of(dialogContext).pop(),
++          ),
++        ],
++      ),
++    );
++    if (chosen == null || !mounted) return;
++    final copied = await copyHomeFromAccount(chosen.server.id, chosen.user.id);
++    if (!mounted) return;
++    Navigator.of(context).pop();
++    messenger?.showSnackBar(
++      SnackBar(
++        content: Text(
++          copied
++              ? 'Accueil de ${chosen.user.name} copié.'
++              : "Ce profil n'a pas d'accueil personnalisé sur cet appareil.",
++        ),
++      ),
++    );
++  }
++
+   Future<void> _switchAccount(_StoredAccount account) async {
+     if (_busy || _pictureBusy) return;
+ 
+@@ -536,6 +582,27 @@ class _AccountDialogState extends State<_AccountDialog> {
      );
  
      return [
++      if (_accounts.any(_sameServerAsActive))
++        action(
++          "Copier l'accueil d'un autre profil",
++          _copyHome,
++          icon: Icons.copy_all,
++        ),
 +      if (PlatformDetection.useMobileUi)
 +        action('Envoyer mon accueil à la télé', () async {
 +          final messenger = ScaffoldMessenger.maybeOf(context);
@@ -11076,7 +11215,7 @@ index bbf93df..1d1a7c7 100644
        // A remote may have no menu key to open the carousel's picture menu.
        if (PlatformDetection.isTV && _avatarsOffered)
          action(
-@@ -571,8 +588,103 @@ class _AccountDialogState extends State<_AccountDialog> {
+@@ -571,8 +638,151 @@ class _AccountDialogState extends State<_AccountDialog> {
    }
  
    @override
@@ -11108,15 +11247,20 @@ index bbf93df..1d1a7c7 100644
 +          ),
 +          // Fondu entre la liste et l'image.
 +          const Positioned(
-+            left: 280,
++            left: 276,
 +            top: 0,
 +            bottom: 0,
-+            width: 240,
++            width: 320,
 +            child: IgnorePointer(
 +              child: DecoratedBox(
 +                decoration: BoxDecoration(
 +                  gradient: LinearGradient(
-+                    colors: [Color(0xFF070708), Color(0x00070708)],
++                    colors: [
++                      Color(0xFF070708),
++                      Color(0xFF070708),
++                      Color(0x00070708),
++                    ],
++                    stops: [0, 0.05, 1],
 +                  ),
 +                ),
 +              ),
@@ -11126,24 +11270,34 @@ index bbf93df..1d1a7c7 100644
 +            left: 0,
 +            top: 0,
 +            bottom: 0,
-+            width: 360,
++            width: 420,
 +            child: SafeArea(
 +              child: Column(
++                crossAxisAlignment: CrossAxisAlignment.start,
 +                children: [
-+                  const SizedBox(height: 24),
-+                  if (active != null)
-+                    Text(
-+                      active.server.name.toUpperCase(),
-+                      style: TextStyle(
-+                        color: Theme.of(context).colorScheme.primary,
-+                        fontSize: 22,
-+                        fontWeight: FontWeight.w900,
-+                        letterSpacing: 3,
-+                      ),
++                  const SizedBox(height: 28),
++                  SizedBox(
++                    width: 280,
++                    child: Column(
++                      children: [
++                        if (active != null)
++                          Text(
++                            active.server.name.toUpperCase(),
++                            maxLines: 1,
++                            overflow: TextOverflow.ellipsis,
++                            style: TextStyle(
++                              color: Theme.of(context).colorScheme.primary,
++                              fontSize: 26,
++                              fontWeight: FontWeight.w900,
++                              letterSpacing: 3,
++                            ),
++                          ),
++                        const Text(
++                          'Choisir un profil',
++                          style: TextStyle(color: Colors.white, fontSize: 15),
++                        ),
++                      ],
 +                    ),
-+                  const Text(
-+                    'Choisir un profil',
-+                    style: TextStyle(color: Colors.white, fontSize: 15),
 +                  ),
 +                  Expanded(
 +                    child: SingleChildScrollView(
@@ -11159,13 +11313,15 @@ index bbf93df..1d1a7c7 100644
 +                                  : null,
 +                              onPressed: () => _switchAccount(account),
 +                            ),
-+                          _TvProfile(name: 'Ajouter', onPressed: _addUser),
-+                          const SizedBox(height: 16),
-+                          Wrap(
-+                            alignment: WrapAlignment.center,
-+                            spacing: 8,
-+                            runSpacing: 8,
-+                            children: _buildActions(compact: true),
++                          _TvProfile(
++                            name: 'Ajouter',
++                            icon: Icons.add,
++                            onPressed: _addUser,
++                          ),
++                          _TvProfile(
++                            name: 'Options',
++                            icon: Icons.settings,
++                            onPressed: _openTvOptions,
 +                          ),
 +                        ],
 +                      ),
@@ -11179,10 +11335,41 @@ index bbf93df..1d1a7c7 100644
 +      ),
 +    );
 +  }
++
++  /// Télé : avatar, serveur et déconnexion, rangés dans un seul menu.
++  Future<void> _openTvOptions() async {
++    if (_busy || _pictureBusy) return;
++    final actions = _buildActions(
++      compact: true,
++    ).whereType<_ActionButton>().toList();
++    final chosen = await showDialog<VoidCallback>(
++      context: context,
++      builder: (dialogContext) => SimpleDialog(
++        backgroundColor: const Color(0xFF17171B),
++        title: const Text('Options', style: TextStyle(color: Colors.white)),
++        children: [
++          for (final (index, item) in actions.indexed)
++            ListTile(
++              autofocus: index == 0,
++              focusColor: Colors.white24,
++              iconColor: Colors.white,
++              textColor: item.danger ? const Color(0xFFF87171) : Colors.white,
++              leading: Icon(
++                item.icon ?? Icons.logout,
++                color: item.danger ? const Color(0xFFF87171) : Colors.white,
++              ),
++              title: Text(item.label),
++              onTap: () => Navigator.of(dialogContext).pop(item.onPressed),
++            ),
++        ],
++      ),
++    );
++    if (chosen != null && mounted) chosen();
++  }
  
    Widget _buildWide(BuildContext context) {
      final l10n = AppLocalizations.of(context);
-@@ -656,77 +768,245 @@ class _AccountDialogState extends State<_AccountDialog> {
+@@ -656,77 +866,245 @@ class _AccountDialogState extends State<_AccountDialog> {
      );
    }
  
@@ -11273,23 +11460,8 @@ index bbf93df..1d1a7c7 100644
 +                color: AppColorScheme.onSurface,
 +                fontSize: 30,
 +                fontWeight: FontWeight.w800,
-               ),
--              const SizedBox(height: 24),
--            ],
--            ProfileStrip(
--              entries: entries,
--              selected: _selected,
--              onSelected: (index) => setState(() => _selected = index),
--              onAdd: _busy || _pictureBusy ? null : _addUser,
--              addLabel: l10n.addUser,
-             ),
--            if (selected != null) ...[
--              const SizedBox(height: 20),
--              ProfilePrimaryButton(
--                label: _isActive(selected)
--                    ? l10n.continueAsUser(selected.user.name)
--                    : l10n.switchToUser(selected.user.name),
--                onPressed: _busy || _pictureBusy
++              ),
++            ),
 +            if (error != null)
 +              Padding(
 +                padding: const EdgeInsets.fromLTRB(20, 8, 20, 0),
@@ -11333,8 +11505,23 @@ index bbf93df..1d1a7c7 100644
 +                spacing: 8,
 +                runSpacing: 8,
 +                children: _buildActions(compact: true),
-+              ),
-+            ),
+               ),
+-              const SizedBox(height: 24),
+-            ],
+-            ProfileStrip(
+-              entries: entries,
+-              selected: _selected,
+-              onSelected: (index) => setState(() => _selected = index),
+-              onAdd: _busy || _pictureBusy ? null : _addUser,
+-              addLabel: l10n.addUser,
+             ),
+-            if (selected != null) ...[
+-              const SizedBox(height: 20),
+-              ProfilePrimaryButton(
+-                label: _isActive(selected)
+-                    ? l10n.continueAsUser(selected.user.name)
+-                    : l10n.switchToUser(selected.user.name),
+-                onPressed: _busy || _pictureBusy
 +              ],
 +            ),
 +          ],
@@ -11484,7 +11671,7 @@ index bbf93df..1d1a7c7 100644
              ),
            ],
          ),
-@@ -1207,3 +1487,126 @@ class _PictureMenu extends StatelessWidget {
+@@ -1207,3 +1585,132 @@ class _PictureMenu extends StatelessWidget {
      );
    }
  }
@@ -11497,9 +11684,13 @@ index bbf93df..1d1a7c7 100644
 +    required this.onPressed,
 +    this.imageUrl,
 +    this.focusNode,
++    this.icon,
 +  });
 +
 +  final String name;
++
++  /// Pour « Ajouter » et « Options », à la place de la photo.
++  final IconData? icon;
 +  final String? imageUrl;
 +  final FocusNode? focusNode;
 +  final VoidCallback onPressed;
@@ -11513,9 +11704,9 @@ index bbf93df..1d1a7c7 100644
 +
 +  @override
 +  Widget build(BuildContext context) {
-+    final size = _focused ? 92.0 : 66.0;
++    final icon = widget.icon;
++    final size = _focused ? 92.0 : (icon == null ? 68.0 : 52.0);
 +    final url = widget.imageUrl;
-+    final add = widget.name == 'Ajouter' && url == null;
 +    return Focus(
 +      focusNode: widget.focusNode,
 +      onFocusChange: (focused) {
@@ -11543,8 +11734,9 @@ index bbf93df..1d1a7c7 100644
 +          padding: const EdgeInsets.symmetric(vertical: 6),
 +          child: Row(
 +            children: [
++              const SizedBox(width: 94),
 +              SizedBox(
-+                width: 180,
++                width: 92,
 +                child: Center(
 +                  child: AnimatedContainer(
 +                    duration: const Duration(milliseconds: 150),
@@ -11552,7 +11744,7 @@ index bbf93df..1d1a7c7 100644
 +                    height: size,
 +                    clipBehavior: Clip.antiAlias,
 +                    decoration: BoxDecoration(
-+                      color: add
++                      color: icon != null
 +                          ? Colors.white10
 +                          : Theme.of(context).colorScheme.primary,
 +                      borderRadius: BorderRadius.circular(10),
@@ -11567,8 +11759,8 @@ index bbf93df..1d1a7c7 100644
 +                      fit: StackFit.expand,
 +                      children: [
 +                        Center(
-+                          child: add
-+                              ? const Icon(Icons.add, color: Colors.white70)
++                          child: icon != null
++                              ? Icon(icon, color: Colors.white70)
 +                              : Text(
 +                                  widget.name.isEmpty
 +                                      ? '?'
@@ -11592,6 +11784,7 @@ index bbf93df..1d1a7c7 100644
 +                  ),
 +                ),
 +              ),
++              const SizedBox(width: 19),
 +              Expanded(
 +                child: Text(
 +                  _focused ? widget.name : '',
