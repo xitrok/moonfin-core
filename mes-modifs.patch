@@ -7437,6 +7437,104 @@ index 0000000..a9e3d0f
 +    return items;
 +  }
 +}
+diff --git a/lib/data/services/platform_cards_store.dart b/lib/data/services/platform_cards_store.dart
+new file mode 100644
+index 0000000..83ca252
+--- /dev/null
++++ b/lib/data/services/platform_cards_store.dart
+@@ -0,0 +1,92 @@
++import 'dart:convert';
++import 'dart:io';
++import 'dart:isolate';
++
++import 'package:flutter/foundation.dart';
++import 'package:path_provider/path_provider.dart';
++
++import '../../util/platform_detection.dart';
++import '../models/aggregated_item.dart';
++
++/// Garde sur l'appareil la page de chaque plateforme, pour l'afficher tout de
++/// suite à la prochaine ouverture pendant que la vraie liste se recharge.
++///
++/// En cas de souci, rien n'est rendu et la page se charge normalement.
++class PlatformCardsStore {
++  static const _maxAge = Duration(days: 14);
++
++  static Future<String> _path(String match) async {
++    final dir = PlatformDetection.isAppleTV
++        ? await getApplicationCacheDirectory()
++        : await getApplicationSupportDirectory();
++    return '${dir.path}/platform_card_$match.json';
++  }
++
++  /// Les listes gardées pour [match], ou null. [owner] est le serveur et le
++  /// profil : un autre profil ne voit pas les listes de celui-ci.
++  static Future<Map<String, List<AggregatedItem>>?> read(
++    String match,
++    String owner,
++  ) async {
++    if (kIsWeb) return null;
++    try {
++      final file = File(await _path(match));
++      if (!await file.exists()) return null;
++      final raw = await file.readAsString();
++      final data = await Isolate.run(() => jsonDecode(raw));
++      if (data is! Map || data['owner'] != owner) return null;
++      final age =
++          DateTime.now().millisecondsSinceEpoch - (data['savedAt'] as int);
++      if (age < 0 || age > _maxAge.inMilliseconds) return null;
++      final lists = <String, List<AggregatedItem>>{};
++      for (final entry in (data['lists'] as Map).entries) {
++        lists['${entry.key}'] = [
++          for (final item in entry.value as List)
++            AggregatedItem(
++              id: item['id'] as String,
++              serverId: item['serverId'] as String,
++              rawData: (item['rawData'] as Map).cast<String, dynamic>(),
++            ),
++        ];
++      }
++      return lists.values.every((list) => list.isEmpty) ? null : lists;
++    } catch (_) {
++      return null;
++    }
++  }
++
++  static Future<void> write(
++    String match,
++    String owner,
++    Map<String, List<AggregatedItem>> lists,
++  ) async {
++    if (kIsWeb) return;
++    try {
++      final path = await _path(match);
++      final data = {
++        'owner': owner,
++        'savedAt': DateTime.now().millisecondsSinceEpoch,
++        'lists': {
++          for (final entry in lists.entries)
++            entry.key: [
++              for (final item in entry.value)
++                {
++                  'id': item.id,
++                  'serverId': item.serverId,
++                  'rawData': item.rawData,
++                },
++            ],
++        },
++      };
++      await _encode(path, data);
++    } catch (_) {}
++  }
++
++  // À part, pour que l'isolate ne reçoive que ces deux valeurs.
++  static Future<void> _encode(String path, Map<String, Object> data) =>
++      Isolate.run(
++        () => File(
++          path,
++        ).writeAsBytesSync(JsonUtf8Encoder().convert(data), flush: true),
++      );
++}
 diff --git a/lib/data/services/row_data_source.dart b/lib/data/services/row_data_source.dart
 index bd1abb1..035a1dc 100644
 --- a/lib/data/services/row_data_source.dart
@@ -7817,19 +7915,20 @@ index 2a15623..b61bcec 100644
      }
    }
 diff --git a/lib/ui/screens/home/home_screen.dart b/lib/ui/screens/home/home_screen.dart
-index ce6dd2c..0147993 100644
+index ce6dd2c..c11b512 100644
 --- a/lib/ui/screens/home/home_screen.dart
 +++ b/lib/ui/screens/home/home_screen.dart
-@@ -30,6 +30,8 @@ import '../../../data/repositories/tmdb_repository.dart';
+@@ -30,6 +30,9 @@ import '../../../data/repositories/tmdb_repository.dart';
  import '../../../data/repositories/user_views_repository.dart';
  import '../../widgets/seerr/seerr_shortcuts.dart';
  import '../../widgets/modern_row.dart';
 +import '../../../data/services/home_transfer.dart';
++import '../../../data/services/platform_cards_store.dart';
 +import '../../../data/services/trailer_lookup.dart';
  import '../../../data/services/theme_music_service.dart';
  import '../../../data/services/media_server_client_factory.dart';
  import '../../../data/services/plugin_sync_service.dart';
-@@ -79,6 +81,14 @@ import '../../widgets/info_area.dart';
+@@ -79,6 +82,14 @@ import '../../widgets/info_area.dart';
  import '../../widgets/left_sidebar.dart';
  import '../../widgets/library_card_art.dart';
  import '../../widgets/library_row.dart';
@@ -7844,7 +7943,7 @@ index ce6dd2c..0147993 100644
  import '../../widgets/media_bar.dart';
  import '../../widgets/mediabar/aya_media_bar.dart';
  import '../../widgets/mediabar/banner_media_bar.dart';
-@@ -638,6 +648,8 @@ class _HomeShellState extends State<_HomeShell>
+@@ -638,6 +649,8 @@ class _HomeShellState extends State<_HomeShell>
                !PlatformDetection.isTV,
            child: NavigationLayout(
              activeRoute: Destinations.home,
@@ -7853,13 +7952,24 @@ index ce6dd2c..0147993 100644
              child: QuickReturnWrapper(
                isAtStart: _isScrolledToTopNotifier,
                onReturn: () => _contentRowsKey.currentState?.returnToTop(),
-@@ -775,6 +787,40 @@ class HomeRowList extends StatefulWidget {
+@@ -775,6 +788,100 @@ class HomeRowList extends StatefulWidget {
    State<HomeRowList> createState() => HomeRowListState();
  }
  
 +/// Ce que montre la page d'une plateforme. Chaque liste s'affiche dès qu'elle
 +/// arrive ; null veut dire « pas encore là ».
 +class _PlatformContent extends ChangeNotifier {
++  /// [old] est la page d'avant : elle reste affichée pendant le rechargement.
++  _PlatformContent([_PlatformContent? old]) {
++    if (old == null || !old.done) return;
++    popular = old.popular;
++    owned = old.owned;
++    trending = old.trending;
++    charted = old.charted;
++    fresh = old.fresh;
++    done = true;
++  }
++
 +  List<AggregatedItem>? popular;
 +  List<AggregatedItem>? owned;
 +  List<AggregatedItem>? trending;
@@ -7867,9 +7977,16 @@ index ce6dd2c..0147993 100644
 +  List<AggregatedItem>? fresh;
 +  final since = DateTime.now();
 +  late final Future<List<AggregatedItem>> popularLoaded;
++  late final Future<List<AggregatedItem>> ownedLoaded;
 +
-+  /// Quand tout est arrivé.
++  /// La lecture de la page gardée sur l'appareil.
++  Future<void> restoring = Future.value();
++  final _updates = <VoidCallback>[];
++
++  /// Quand tout est arrivé du serveur.
 +  late final Future<void> loaded;
++
++  /// Il y a une page complète à montrer, même si elle se recharge.
 +  bool done = false;
 +
 +  Future<List<AggregatedItem>> keep(
@@ -7880,12 +7997,54 @@ index ce6dd2c..0147993 100644
 +    try {
 +      items = await load;
 +    } catch (_) {}
-+    store(items);
-+    notifyListeners();
++    await restoring;
++    if (!done) {
++      store(items);
++      notifyListeners();
++    } else if (items.isNotEmpty) {
++      // Une page est déjà affichée : tout change d'un coup à la fin, pour que
++      // les rangées ne bougent pas plusieurs fois sous le doigt.
++      _updates.add(() => store(items));
++    }
 +    return items;
 +  }
 +
++  void restore(Map<String, List<AggregatedItem>> lists) {
++    popular = lists['popular'];
++    owned = lists['owned'];
++    trending = lists['trending'];
++    charted = lists['charted'];
++    fresh = lists['fresh'];
++    done = true;
++    notifyListeners();
++  }
++
++  /// Ce qu'il faut garder pour réafficher la page, sans les listes entières.
++  Map<String, List<AggregatedItem>> toSave() {
++    List<AggregatedItem> cut(List<AggregatedItem>? items) =>
++        (items ?? const <AggregatedItem>[]).take(200).toList();
++    final trendingIds = {
++      for (final item in trending ?? const <AggregatedItem>[]) item.id,
++    };
++    return {
++      'popular': cut(popular),
++      'owned': [
++        ...cut(owned),
++        // Ceux qui comptent pour le Top 10 de secours.
++        for (final item in (owned ?? const <AggregatedItem>[]).skip(200))
++          if (trendingIds.contains(item.id)) item,
++      ],
++      'trending': cut(trending),
++      'charted': cut(charted),
++      'fresh': cut(fresh),
++    };
++  }
++
 +  void finish() {
++    for (final update in _updates) {
++      update();
++    }
++    _updates.clear();
 +    done = true;
 +    notifyListeners();
 +  }
@@ -7894,7 +8053,7 @@ index ce6dd2c..0147993 100644
  class HomeRowListState extends State<HomeRowList>
      with WidgetsBindingObserver, WindowListener, RouteAware
      implements AudioOwnable {
-@@ -1412,6 +1458,16 @@ class HomeRowListState extends State<HomeRowList>
+@@ -1412,6 +1519,16 @@ class HomeRowListState extends State<HomeRowList>
        (_) => _updateIsScrolledToTop(),
      );
      widget.viewModel.addListener(_onViewModelChanged);
@@ -7911,7 +8070,7 @@ index ce6dd2c..0147993 100644
      final mediaBarState = widget.mediaBarViewModel?.state;
      widget.mediaBarViewModel?.addListener(_onMediaBarStateChanged);
      _lastMediaBarStateRuntime = mediaBarState?.runtimeType;
-@@ -1507,7 +1563,10 @@ class HomeRowListState extends State<HomeRowList>
+@@ -1507,7 +1624,10 @@ class HomeRowListState extends State<HomeRowList>
      final infoAreaHeight = InfoArea.fixedHeight(isMobile: PlatformDetection.useMobileUi, desktopScale: desktopScale);
      final infoBottomPadding = includeMediaBar ? 20.0 : 8.0;
  
@@ -7923,7 +8082,7 @@ index ce6dd2c..0147993 100644
      _computeRowPeek(rows, rowExtents, posterSize);
      // A peeking row already sits well below the info area, so it needs no band
      // reserved for it.
-@@ -1656,6 +1715,7 @@ class HomeRowListState extends State<HomeRowList>
+@@ -1656,6 +1776,7 @@ class HomeRowListState extends State<HomeRowList>
      _mediaBarFocusNode.dispose();
      _returnHoldFocusNode.dispose();
      _activeFocusedRowNotifier.removeListener(_updateOffsets);
@@ -7931,7 +8090,7 @@ index ce6dd2c..0147993 100644
      widget.viewModel.removeListener(_onViewModelChanged);
      widget.mediaBarViewModel?.removeListener(_onMediaBarStateChanged);
      _mainPlaybackSub?.cancel();
-@@ -2337,16 +2397,27 @@ class HomeRowListState extends State<HomeRowList>
+@@ -2337,16 +2458,27 @@ class HomeRowListState extends State<HomeRowList>
      } catch (_) {}
      if (kIsWeb) return null;
  
@@ -7965,7 +8124,7 @@ index ce6dd2c..0147993 100644
      }
      return null;
    }
-@@ -2770,7 +2841,74 @@ class HomeRowListState extends State<HomeRowList>
+@@ -2770,7 +2902,74 @@ class HomeRowListState extends State<HomeRowList>
      };
    }
  
@@ -8040,7 +8199,7 @@ index ce6dd2c..0147993 100644
      final size = MediaQuery.sizeOf(context);
      final screenHeight = size.height;
      final screenWidth = size.width;
-@@ -2809,6 +2947,7 @@ class HomeRowListState extends State<HomeRowList>
+@@ -2809,6 +3008,7 @@ class HomeRowListState extends State<HomeRowList>
    /// The bar's slot with no row peeking: its height, plus the top bar Banner
    /// starts below or the room Aya keeps around its frame.
    double _mediaBarSlot() {
@@ -8048,7 +8207,7 @@ index ce6dd2c..0147993 100644
      final height = _mediaBarHeight();
      if (_isBannerMode()) return height + topBarInset(context, widget.prefs);
      if (_isAyaMode()) {
-@@ -2850,6 +2989,7 @@ class HomeRowListState extends State<HomeRowList>
+@@ -2850,6 +3050,7 @@ class HomeRowListState extends State<HomeRowList>
          : prefs.get(UserPreferences.mediaBarRowPeek) &&
                UserPreferences.mediaBarModeAllowsRowPeek(mode);
      if (!peeks ||
@@ -8056,7 +8215,7 @@ index ce6dd2c..0147993 100644
          expandedHomeRows(prefs) ||
          !_isMediaBarIncluded() ||
          rows.isEmpty) {
-@@ -3326,6 +3466,7 @@ class HomeRowListState extends State<HomeRowList>
+@@ -3326,6 +3527,7 @@ class HomeRowListState extends State<HomeRowList>
      final rowIndex = widget.viewModel.rows.indexWhere((r) => r.id == rowId);
      if (rowIndex < 0) return false;
      if (!widget.viewModel.rows[rowIndex].hasMore) return false;
@@ -8064,7 +8223,7 @@ index ce6dd2c..0147993 100644
      final remaining = controller.position.maxScrollExtent - controller.offset;
      if (remaining > _loadMoreTriggerDistance) return false;
      widget.viewModel.loadMoreForRow(rowIndex);
-@@ -3833,7 +3974,7 @@ class HomeRowListState extends State<HomeRowList>
+@@ -3833,7 +4035,7 @@ class HomeRowListState extends State<HomeRowList>
    /// handler will ever run, so re-assert it on TV. Bails whenever anything
    /// real still has focus so it never steals.
    void ensureFocusAfterReturnRefresh({bool retireAnchor = true}) {
@@ -8073,7 +8232,7 @@ index ce6dd2c..0147993 100644
      WidgetsBinding.instance.addPostFrameCallback((_) {
        if (!mounted || !_mayRestoreHomeFocus()) return;
        if (TopToolbar.isFocusedNotifier.value ||
-@@ -4552,6 +4693,8 @@ class HomeRowListState extends State<HomeRowList>
+@@ -4552,6 +4754,8 @@ class HomeRowListState extends State<HomeRowList>
      // Let the focused top navbar handle its own d-pad keys.
      if (TopToolbar.isFocusedNotifier.value) return false;
  
@@ -8082,7 +8241,7 @@ index ce6dd2c..0147993 100644
      if (_homeContentHasRealFocus()) return false;
      if (event.logicalKey.isBackKey) return false;
  
-@@ -5060,6 +5203,689 @@ class HomeRowListState extends State<HomeRowList>
+@@ -5060,6 +5264,715 @@ class HomeRowListState extends State<HomeRowList>
      );
    }
  
@@ -8192,9 +8351,17 @@ index ce6dd2c..0147993 100644
 +        if (!mounted) return;
 +        await (_autoSections[section] ??= _loadAutoSections(source, section));
 +      }
-+      // Les cartes aussi, l'une après l'autre. Trop lourd pour la télé.
-+      if (PlatformDetection.isTV) return;
++      // Les cartes aussi, l'une après l'autre. Sur la télé, seulement celles
++      // qui n'ont encore jamais été gardées, pour ne pas la ralentir.
 +      for (final platform in platformCards) {
++        if (PlatformDetection.isTV &&
++            await PlatformCardsStore.read(
++                  platform.match,
++                  source.cardsOwner,
++                ) !=
++                null) {
++          continue;
++        }
 +        if (!mounted) return;
 +        await _platformContent(source, source.rows, platform.match).loaded;
 +      }
@@ -8406,20 +8573,33 @@ index ce6dd2c..0147993 100644
 +      return [for (final list in lists) ...list];
 +    }
 +
-+    final content = _PlatformContent();
++    // Plus vieille, elle s'affiche quand même pendant que la nouvelle arrive.
++    final content = _PlatformContent(kept);
 +    _platformContents[match] = content;
++    final owner = source.cardsOwner;
++    if (!content.done) {
++      content.restoring = PlatformCardsStore.read(match, owner)
++          .timeout(const Duration(seconds: 2), onTimeout: () => null)
++          .then((lists) {
++            if (lists != null) content.restore(lists);
++          });
++    }
 +    content.popularLoaded = content.keep(
 +      popular(),
 +      (items) => content.popular = items,
 +    );
++    content.ownedLoaded = content.keep(
++      owned(),
++      (items) => content.owned = items,
++    );
 +    content.loaded = Future.wait([
 +      content.popularLoaded,
++      content.ownedLoaded,
 +      content.keep(
 +        source.justWatchItems(match),
 +        (items) => content.charted = items,
 +      ),
 +      content.keep(fresh(), (items) => content.fresh = items),
-+      content.keep(owned(), (items) => content.owned = items),
 +      content.keep(
 +        source.weeklyTrending(),
 +        (items) => content.trending = items,
@@ -8427,7 +8607,11 @@ index ce6dd2c..0147993 100644
 +    ]).then((lists) {
 +      content.finish();
 +      // Une page vide n'est pas gardée : le serveur a pu être coupé.
-+      if (lists.every((list) => list.isEmpty)) _platformContents.remove(match);
++      if (lists.every((list) => list.isEmpty)) {
++        _platformContents.remove(match);
++      } else {
++        unawaited(PlatformCardsStore.write(match, owner, content.toSave()));
++      }
 +    });
 +    return content;
 +  }
@@ -8704,7 +8888,8 @@ index ce6dd2c..0147993 100644
 +    _PlatformContent content,
 +  ) async {
 +    final type = title.toLowerCase().contains('film') ? 'Movie' : 'Series';
-+    var all = content.owned ?? const <AggregatedItem>[];
++    // La vraie liste entière, pas celle gardée sur l'appareil.
++    var all = await content.ownedLoaded;
 +    if (all.isEmpty) all = await source.studioItems(_platformStudios[match]!);
 +    String date(AggregatedItem item) =>
 +        item.rawData['PremiereDate']?.toString() ??
@@ -8772,7 +8957,7 @@ index ce6dd2c..0147993 100644
    String _localizedRowTitle(HomeRow row, AppLocalizations l10n) {
      final merge = widget.prefs.effectiveMergeContinueWatchingNextUp;
      return localizeHomeRowTitle(
-@@ -5095,6 +5921,7 @@ class HomeRowListState extends State<HomeRowList>
+@@ -5095,6 +6008,7 @@ class HomeRowListState extends State<HomeRowList>
        } catch (_) {}
        final source = rowConfig['source'] as String? ?? 'imdb';
        final type = rowConfig['type'] as String? ?? 'user_list';
@@ -8780,7 +8965,7 @@ index ce6dd2c..0147993 100644
        final sourceLabel = switch (source) {
          'imdb' => 'IMDb',
          'tmdb' => 'TMDB',
-@@ -5196,8 +6023,148 @@ class HomeRowListState extends State<HomeRowList>
+@@ -5196,8 +6110,148 @@ class HomeRowListState extends State<HomeRowList>
      );
    }
  
@@ -8929,7 +9114,7 @@ index ce6dd2c..0147993 100644
      final list = _buildRows(context);
      final topBar = widget.topBar;
      if (topBar == null) return list;
-@@ -5485,6 +6452,7 @@ class HomeRowListState extends State<HomeRowList>
+@@ -5485,6 +6539,7 @@ class HomeRowListState extends State<HomeRowList>
                    ),
                    itemBuilder: (context, index) {
                      if (includeMediaBar && index == 0) {
@@ -8937,7 +9122,7 @@ index ce6dd2c..0147993 100644
                        return ValueListenableBuilder<bool>(
                          valueListenable: _mediaBarVisibleNotifier,
                          builder: (context, mediaBarVisible, _) {
-@@ -5600,7 +6568,8 @@ class HomeRowListState extends State<HomeRowList>
+@@ -5600,7 +6655,8 @@ class HomeRowListState extends State<HomeRowList>
                      if (reuseRows &&
                          kept != null &&
                          identical(kept.row, row) &&
@@ -8947,7 +9132,7 @@ index ce6dd2c..0147993 100644
                        return kept.widget;
                      }
                      final l10n = AppLocalizations.of(context);
-@@ -5642,6 +6611,38 @@ class HomeRowListState extends State<HomeRowList>
+@@ -5642,6 +6698,38 @@ class HomeRowListState extends State<HomeRowList>
                          posterSize: posterSize,
                          rowIndex: rowIndex,
                        );
@@ -8986,7 +9171,7 @@ index ce6dd2c..0147993 100644
                      } else {
                        rowChild = _buildMediaRow(
                          row: row,
-@@ -5657,18 +6658,36 @@ class HomeRowListState extends State<HomeRowList>
+@@ -5657,18 +6745,36 @@ class HomeRowListState extends State<HomeRowList>
                      }
  
                      final contentHeight = _rowContentHeight(row, posterSize, prefs);
@@ -9025,7 +9210,7 @@ index ce6dd2c..0147993 100644
                      final shownRowChild = rowsFadeForTrailer
                          ? ListenableBuilder(
                              listenable:
-@@ -6413,7 +7432,10 @@ class HomeRowListState extends State<HomeRowList>
+@@ -6413,7 +7519,10 @@ class HomeRowListState extends State<HomeRowList>
          ? (_rowGlide(rowIndex)..growth = v2FocusedWidth - v2PortraitWidth)
          : null;
  
@@ -9037,7 +9222,7 @@ index ce6dd2c..0147993 100644
          ? [...row.items, _seeAllItem]
          : row.items;
  
-@@ -6481,12 +7503,13 @@ class HomeRowListState extends State<HomeRowList>
+@@ -6481,12 +7590,13 @@ class HomeRowListState extends State<HomeRowList>
              item,
              widget.prefs.resolveMediaPreviewMode(),
            );
@@ -9053,7 +9238,7 @@ index ce6dd2c..0147993 100644
              widget.viewModel.loadMoreForRow(rowIndex);
            }
          },
-@@ -6854,7 +7877,8 @@ class HomeRowListState extends State<HomeRowList>
+@@ -6854,7 +7964,8 @@ class HomeRowListState extends State<HomeRowList>
                            _primeV2FocusedRatings(item);
                          }
                        }
@@ -9063,7 +9248,7 @@ index ce6dd2c..0147993 100644
                          _schedulePreview(item, delay: _previewStartDelay, rowIndex: rowIndex);
                        } else {
                          _finishSharedPreview();
-@@ -6935,7 +7959,9 @@ class HomeRowListState extends State<HomeRowList>
+@@ -6935,7 +8046,9 @@ class HomeRowListState extends State<HomeRowList>
                                  detailsWidth: modernDetailsWidth(
                                    controller: rowController,
                                    index: idx,
@@ -9074,7 +9259,7 @@ index ce6dd2c..0147993 100644
                                    itemExtent: firstCardWidth,
                                    itemSpacing: itemSpacing,
                                    // A gliding card is still growing here, so
-@@ -7372,7 +8398,34 @@ class HomeRowListState extends State<HomeRowList>
+@@ -7372,7 +8485,34 @@ class HomeRowListState extends State<HomeRowList>
        _showsCalendarSeeAll(row, prefs) ||
        (row.items.isNotEmpty && homeRowSeeAllTarget(row) != null);
  
@@ -9110,7 +9295,7 @@ index ce6dd2c..0147993 100644
      if (route != null && mounted) context.push(route);
    }
 diff --git a/lib/ui/screens/home/home_view_model.dart b/lib/ui/screens/home/home_view_model.dart
-index a50f66e..169b6da 100644
+index a50f66e..8229a37 100644
 --- a/lib/ui/screens/home/home_view_model.dart
 +++ b/lib/ui/screens/home/home_view_model.dart
 @@ -1,4 +1,7 @@
@@ -9146,7 +9331,17 @@ index a50f66e..169b6da 100644
    /// The Watch Parties row, first while rooms exist. It isn't one of the
    /// layout's sections, so it never reaches the row cache.
    HomeRow? _watchPartyRow;
-@@ -1176,7 +1193,7 @@ class HomeViewModel extends ChangeNotifier implements HomeRowSource {
+@@ -211,6 +228,9 @@ class HomeViewModel extends ChangeNotifier implements HomeRowSource {
+     }
+   }
+ 
++  /// À qui sont les pages des plateformes gardées sur l'appareil.
++  String get cardsOwner => '$_serverId|$_ownerUserId';
++
+   String _homeCacheKey() {
+     final userId = _ownerUserId;
+     final sections = _prefs.get(UserPreferences.homeSectionsJson);
+@@ -1176,7 +1196,7 @@ class HomeViewModel extends ChangeNotifier implements HomeRowSource {
            () => _multiServerEnabled
                ? _multiServerRepo.getAggregatedResume()
                : _dataSource.loadResume(_serverId),
@@ -9155,7 +9350,7 @@ index a50f66e..169b6da 100644
          ),
          _refreshRowInPlace(
            'nextUp',
-@@ -1190,7 +1207,7 @@ class HomeViewModel extends ChangeNotifier implements HomeRowSource {
+@@ -1190,7 +1210,7 @@ class HomeViewModel extends ChangeNotifier implements HomeRowSource {
            () => _multiServerEnabled
                ? _multiServerRepo.getAggregatedResumeAudio()
                : _dataSource.loadResumeAudio(_serverId),
@@ -9164,7 +9359,7 @@ index a50f66e..169b6da 100644
          ),
        ]);
      } finally {
-@@ -1254,7 +1271,20 @@ class HomeViewModel extends ChangeNotifier implements HomeRowSource {
+@@ -1254,7 +1274,20 @@ class HomeViewModel extends ChangeNotifier implements HomeRowSource {
      if (rowIndex < 0 || rowIndex >= displayedRows.length) return;
      // Placeholders of sections expected to be empty are hidden, so the index
      // on screen can differ from the one the paging loaders use.
@@ -9186,7 +9381,7 @@ index a50f66e..169b6da 100644
      if (rowIndex < 0) return;
      final row = _rows[rowIndex];
      if (!row.hasMore || _inFlightPagingRowIds.contains(row.id)) return;
-@@ -1341,7 +1371,7 @@ class HomeViewModel extends ChangeNotifier implements HomeRowSource {
+@@ -1341,7 +1374,7 @@ class HomeViewModel extends ChangeNotifier implements HomeRowSource {
      String rowId,
    ) => switch (rowId) {
      'nextUp' => _prefs.filterNextUp,
@@ -9195,7 +9390,7 @@ index a50f66e..169b6da 100644
      _ => null,
    };
  
-@@ -1644,12 +1674,12 @@ class HomeViewModel extends ChangeNotifier implements HomeRowSource {
+@@ -1644,12 +1677,12 @@ class HomeViewModel extends ChangeNotifier implements HomeRowSource {
          final row = _multiServerEnabled
              ? await _multiServerRepo.getAggregatedResume()
              : await _dataSource.loadResume(_serverId);
@@ -9210,7 +9405,7 @@ index a50f66e..169b6da 100644
        case HomeSectionType.nextUp:
          final row = _multiServerEnabled
              ? await _multiServerRepo.getAggregatedNextUp()
-@@ -2664,10 +2694,12 @@ class HomeViewModel extends ChangeNotifier implements HomeRowSource {
+@@ -2664,10 +2697,12 @@ class HomeViewModel extends ChangeNotifier implements HomeRowSource {
    void _applyMergedResumeRows(HomeRow? resumeRow, HomeRow? nextUpRow) {
      if (resumeRow == null && nextUpRow == null) return;
      _updateIosWidget(playbackOnly: true);
@@ -9227,7 +9422,7 @@ index a50f66e..169b6da 100644
      final existing = _rows.firstWhereOrNull((r) => r.id == 'resume');
      if (existing != null &&
          keepsPagedRow(
-@@ -2733,12 +2765,12 @@ class HomeViewModel extends ChangeNotifier implements HomeRowSource {
+@@ -2733,12 +2768,12 @@ class HomeViewModel extends ChangeNotifier implements HomeRowSource {
      _rowOffsets[row.id] = offset + _rowPageSize;
  
      final appended = appendNewArrivals(row.items, [
@@ -9243,7 +9438,7 @@ index a50f66e..169b6da 100644
      final index = _rows.indexWhere((r) => r.id == row.id);
      if (index < 0) return;
      _rows = List.of(_rows);
-@@ -2749,6 +2781,245 @@ class HomeViewModel extends ChangeNotifier implements HomeRowSource {
+@@ -2749,6 +2784,245 @@ class HomeViewModel extends ChangeNotifier implements HomeRowSource {
      notifyListeners();
    }
  
