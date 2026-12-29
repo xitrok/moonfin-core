@@ -7399,6 +7399,55 @@ index 0000000..b532734
 +    // Hors ligne ou serveur indisponible : rien n'est changé.
 +  }
 +}
+diff --git a/lib/data/services/trailer_lookup.dart b/lib/data/services/trailer_lookup.dart
+new file mode 100644
+index 0000000..7a7637f
+--- /dev/null
++++ b/lib/data/services/trailer_lookup.dart
+@@ -0,0 +1,43 @@
++import 'package:get_it/get_it.dart';
++import 'package:server_core/server_core.dart';
++
++import '../models/aggregated_item.dart';
++import 'media_server_client_factory.dart';
++import 'youtube_stream_resolver.dart';
++
++/// Le titre à chercher : celui de la série pour un épisode ou une saison.
++String trailerTitle(AggregatedItem item) =>
++    item.rawData['SeriesName'] as String? ?? item.name;
++
++/// La bande-annonce YouTube d'un titre du serveur, sinon la première trouvée
++/// sur YouTube.
++Future<String?> findTrailerId(AggregatedItem item) async {
++  try {
++    var links = item.rawData['RemoteTrailers'] as List?;
++    if ((links == null || links.isEmpty) && item.serverId != 'seerr') {
++      final factory = GetIt.instance<MediaServerClientFactory>();
++      final client =
++          factory.getClientIfExists(item.serverId) ??
++          GetIt.instance<MediaServerClient>();
++      final full = await client.itemsApi.getItem(item.id);
++      links = full['RemoteTrailers'] as List?;
++    }
++    for (final link in links ?? const []) {
++      final url = link is Map ? link['Url'] as String? : null;
++      final id = url == null
++          ? null
++          : YouTubeStreamResolver.extractVideoId(url);
++      if (id != null) return id;
++    }
++    final isPart = item.rawData['SeriesName'] != null;
++    final found = await YouTubeStreamResolver.searchTrailer(
++      trailerTitle(item),
++      year: isPart ? null : (item.rawData['ProductionYear'] as num?)?.toInt(),
++    );
++    return found == null
++        ? null
++        : YouTubeStreamResolver.extractVideoId(found);
++  } catch (_) {
++    return null;
++  }
++}
 diff --git a/lib/di/modules/playback_module.dart b/lib/di/modules/playback_module.dart
 index 81d030d..9f9c4bb 100644
 --- a/lib/di/modules/playback_module.dart
@@ -7423,10 +7472,18 @@ index 81d030d..9f9c4bb 100644
      _getIt<AutoDownloadService>().onEpisodeStopped(item.serverId);
    }
 diff --git a/lib/ui/screens/home/home_screen.dart b/lib/ui/screens/home/home_screen.dart
-index ce6dd2c..2a37b84 100644
+index ce6dd2c..0842fef 100644
 --- a/lib/ui/screens/home/home_screen.dart
 +++ b/lib/ui/screens/home/home_screen.dart
-@@ -79,6 +79,12 @@ import '../../widgets/info_area.dart';
+@@ -30,6 +30,7 @@ import '../../../data/repositories/tmdb_repository.dart';
+ import '../../../data/repositories/user_views_repository.dart';
+ import '../../widgets/seerr/seerr_shortcuts.dart';
+ import '../../widgets/modern_row.dart';
++import '../../../data/services/trailer_lookup.dart';
+ import '../../../data/services/theme_music_service.dart';
+ import '../../../data/services/media_server_client_factory.dart';
+ import '../../../data/services/plugin_sync_service.dart';
+@@ -79,6 +80,12 @@ import '../../widgets/info_area.dart';
  import '../../widgets/left_sidebar.dart';
  import '../../widgets/library_card_art.dart';
  import '../../widgets/library_row.dart';
@@ -7439,7 +7496,7 @@ index ce6dd2c..2a37b84 100644
  import '../../widgets/media_bar.dart';
  import '../../widgets/mediabar/aya_media_bar.dart';
  import '../../widgets/mediabar/banner_media_bar.dart';
-@@ -1507,7 +1513,10 @@ class HomeRowListState extends State<HomeRowList>
+@@ -1507,7 +1514,10 @@ class HomeRowListState extends State<HomeRowList>
      final infoAreaHeight = InfoArea.fixedHeight(isMobile: PlatformDetection.useMobileUi, desktopScale: desktopScale);
      final infoBottomPadding = includeMediaBar ? 20.0 : 8.0;
  
@@ -7451,42 +7508,10 @@ index ce6dd2c..2a37b84 100644
      _computeRowPeek(rows, rowExtents, posterSize);
      // A peeking row already sits well below the info area, so it needs no band
      // reserved for it.
-@@ -2770,7 +2779,96 @@ class HomeRowListState extends State<HomeRowList>
+@@ -2770,7 +2780,64 @@ class HomeRowListState extends State<HomeRowList>
      };
    }
  
-+  /// La bande-annonce YouTube d'un titre du serveur, sinon la première
-+  /// trouvée sur YouTube.
-+  Future<String?> _trailerIdFor(AggregatedItem item) async {
-+    try {
-+      var links = item.rawData['RemoteTrailers'] as List?;
-+      if ((links == null || links.isEmpty) && item.serverId != 'seerr') {
-+        final factory = GetIt.instance<MediaServerClientFactory>();
-+        final client =
-+            factory.getClientIfExists(item.serverId) ??
-+            GetIt.instance<MediaServerClient>();
-+        final full = await client.itemsApi.getItem(item.id);
-+        links = full['RemoteTrailers'] as List?;
-+      }
-+      for (final link in links ?? const []) {
-+        final url = link is Map ? link['Url'] as String? : null;
-+        final id = url == null
-+            ? null
-+            : YouTubeStreamResolver.extractVideoId(url);
-+        if (id != null) return id;
-+      }
-+      final found = await YouTubeStreamResolver.searchTrailer(
-+        item.name,
-+        year: (item.rawData['ProductionYear'] as num?)?.toInt(),
-+      );
-+      return found == null
-+          ? null
-+          : YouTubeStreamResolver.extractVideoId(found);
-+    } catch (_) {
-+      return null;
-+    }
-+  }
-+
 +  /// Téléphone tenu droit : la bannière est le carrousel d'affiches.
 +  bool get _posterBar =>
 +      PlatformDetection.useMobileUi &&
@@ -7511,7 +7536,7 @@ index ce6dd2c..2a37b84 100644
 +          }
 +          return FeaturedCarousel(
 +            title: '',
-+            trailerFor: _trailerIdFor,
++            trailerFor: findTrailerId,
 +            isActive: () => homeSection.value == '',
 +            items: [
 +              for (final slide in slides.values.take(6))
@@ -7548,7 +7573,7 @@ index ce6dd2c..2a37b84 100644
      final size = MediaQuery.sizeOf(context);
      final screenHeight = size.height;
      final screenWidth = size.width;
-@@ -2809,6 +2907,7 @@ class HomeRowListState extends State<HomeRowList>
+@@ -2809,6 +2876,7 @@ class HomeRowListState extends State<HomeRowList>
    /// The bar's slot with no row peeking: its height, plus the top bar Banner
    /// starts below or the room Aya keeps around its frame.
    double _mediaBarSlot() {
@@ -7556,7 +7581,7 @@ index ce6dd2c..2a37b84 100644
      final height = _mediaBarHeight();
      if (_isBannerMode()) return height + topBarInset(context, widget.prefs);
      if (_isAyaMode()) {
-@@ -2850,6 +2949,7 @@ class HomeRowListState extends State<HomeRowList>
+@@ -2850,6 +2918,7 @@ class HomeRowListState extends State<HomeRowList>
          : prefs.get(UserPreferences.mediaBarRowPeek) &&
                UserPreferences.mediaBarModeAllowsRowPeek(mode);
      if (!peeks ||
@@ -7564,7 +7589,7 @@ index ce6dd2c..2a37b84 100644
          expandedHomeRows(prefs) ||
          !_isMediaBarIncluded() ||
          rows.isEmpty) {
-@@ -5060,6 +5160,511 @@ class HomeRowListState extends State<HomeRowList>
+@@ -5060,6 +5129,511 @@ class HomeRowListState extends State<HomeRowList>
      );
    }
  
@@ -7712,7 +7737,7 @@ index ce6dd2c..2a37b84 100644
 +                trending.data ?? const [],
 +                auto.data ?? const [],
 +              ),
-+              trailerFor: _trailerIdFor,
++              trailerFor: findTrailerId,
 +              isActive: () => homeSection.value == section,
 +              featuredImageUrlFor: (item) => widget.viewModel
 +                  .imageApiForServer(item.serverId)
@@ -7894,7 +7919,7 @@ index ce6dd2c..2a37b84 100644
 +                  );
 +
 +                  return PlatformPage(
-+                    trailerFor: _trailerIdFor,
++                    trailerFor: findTrailerId,
 +                    logoAsset: logo,
 +                    color: colors[match]!,
 +                    loading:
@@ -8076,7 +8101,7 @@ index ce6dd2c..2a37b84 100644
    String _localizedRowTitle(HomeRow row, AppLocalizations l10n) {
      final merge = widget.prefs.effectiveMergeContinueWatchingNextUp;
      return localizeHomeRowTitle(
-@@ -5095,6 +5700,7 @@ class HomeRowListState extends State<HomeRowList>
+@@ -5095,6 +5669,7 @@ class HomeRowListState extends State<HomeRowList>
        } catch (_) {}
        final source = rowConfig['source'] as String? ?? 'imdb';
        final type = rowConfig['type'] as String? ?? 'user_list';
@@ -8084,7 +8109,7 @@ index ce6dd2c..2a37b84 100644
        final sourceLabel = switch (source) {
          'imdb' => 'IMDb',
          'tmdb' => 'TMDB',
-@@ -5198,6 +5804,23 @@ class HomeRowListState extends State<HomeRowList>
+@@ -5198,6 +5773,23 @@ class HomeRowListState extends State<HomeRowList>
  
    @override
    Widget build(BuildContext context) {
@@ -8108,7 +8133,7 @@ index ce6dd2c..2a37b84 100644
      final list = _buildRows(context);
      final topBar = widget.topBar;
      if (topBar == null) return list;
-@@ -5485,6 +6108,7 @@ class HomeRowListState extends State<HomeRowList>
+@@ -5485,6 +6077,7 @@ class HomeRowListState extends State<HomeRowList>
                    ),
                    itemBuilder: (context, index) {
                      if (includeMediaBar && index == 0) {
@@ -8116,7 +8141,7 @@ index ce6dd2c..2a37b84 100644
                        return ValueListenableBuilder<bool>(
                          valueListenable: _mediaBarVisibleNotifier,
                          builder: (context, mediaBarVisible, _) {
-@@ -5600,7 +6224,8 @@ class HomeRowListState extends State<HomeRowList>
+@@ -5600,7 +6193,8 @@ class HomeRowListState extends State<HomeRowList>
                      if (reuseRows &&
                          kept != null &&
                          identical(kept.row, row) &&
@@ -8126,7 +8151,7 @@ index ce6dd2c..2a37b84 100644
                        return kept.widget;
                      }
                      final l10n = AppLocalizations.of(context);
-@@ -5642,6 +6267,38 @@ class HomeRowListState extends State<HomeRowList>
+@@ -5642,6 +6236,38 @@ class HomeRowListState extends State<HomeRowList>
                          posterSize: posterSize,
                          rowIndex: rowIndex,
                        );
@@ -8165,7 +8190,7 @@ index ce6dd2c..2a37b84 100644
                      } else {
                        rowChild = _buildMediaRow(
                          row: row,
-@@ -5657,18 +6314,36 @@ class HomeRowListState extends State<HomeRowList>
+@@ -5657,18 +6283,36 @@ class HomeRowListState extends State<HomeRowList>
                      }
  
                      final contentHeight = _rowContentHeight(row, posterSize, prefs);
@@ -8204,7 +8229,7 @@ index ce6dd2c..2a37b84 100644
                      final shownRowChild = rowsFadeForTrailer
                          ? ListenableBuilder(
                              listenable:
-@@ -6481,7 +7156,8 @@ class HomeRowListState extends State<HomeRowList>
+@@ -6481,7 +7125,8 @@ class HomeRowListState extends State<HomeRowList>
              item,
              widget.prefs.resolveMediaPreviewMode(),
            );
@@ -8214,7 +8239,7 @@ index ce6dd2c..2a37b84 100644
              _schedulePreview(item, delay: _previewStartDelay, rowIndex: rowIndex);
            } else {
              _finishSharedPreview();
-@@ -6854,7 +7530,8 @@ class HomeRowListState extends State<HomeRowList>
+@@ -6854,7 +7499,8 @@ class HomeRowListState extends State<HomeRowList>
                            _primeV2FocusedRatings(item);
                          }
                        }
@@ -8665,10 +8690,10 @@ index 12200f3..4726d20 100644
          if (tab == BottomNavTab.libraries) {
 diff --git a/lib/ui/widgets/featured_carousel.dart b/lib/ui/widgets/featured_carousel.dart
 new file mode 100644
-index 0000000..da1f5d5
+index 0000000..e49567e
 --- /dev/null
 +++ b/lib/ui/widgets/featured_carousel.dart
-@@ -0,0 +1,358 @@
+@@ -0,0 +1,352 @@
 +import 'dart:async';
 +
 +import 'package:flutter/material.dart';
@@ -8678,7 +8703,7 @@ index 0000000..da1f5d5
 +import '../navigation/app_router.dart';
 +import '../navigation/destinations.dart';
 +import 'bounded_network_image.dart';
-+import 'web_youtube_trailer.dart';
++import 'trailer_video.dart';
 +
 +/// Grandes affiches qui défilent sur toute la largeur, au format 2/3 pour
 +/// être montrées en entier.
@@ -8767,7 +8792,7 @@ index 0000000..da1f5d5
 +    if (_triedId == item.id) return;
 +    final request = ++_request;
 +    _trailerDelay?.cancel();
-+    _trailerDelay = Timer(const Duration(milliseconds: 2500), () async {
++    _trailerDelay = Timer(const Duration(milliseconds: 1500), () async {
 +      if (!mounted || !_visible()) {
 +        _trailerDelay = null;
 +        return;
@@ -8959,13 +8984,11 @@ index 0000000..da1f5d5
 +              child: Center(
 +                child: AspectRatio(
 +                  aspectRatio: 16 / 9,
-+                  child: WebYouTubeTrailer(
++                  child: TrailerVideo(
 +                    key: ValueKey(videoId),
 +                    videoId: videoId,
 +                    muted: _muted,
-+                    loop: false,
-+                    ignorePointer: true,
-+                    onPlaybackStarted: () {
++                    onStarted: () {
 +                      if (!mounted) return;
 +                      // La vidéo en cours ne doit pas être coupée par le
 +                      // défilement automatique.
@@ -8976,11 +8999,7 @@ index 0000000..da1f5d5
 +                      });
 +                    },
 +                    onCompleted: () => _afterTrailer(null),
-+                    onAutoplayFailed: () =>
-+                        _afterTrailer('La vidéo n’a pas démarré'),
-+                    onEmbeddedUnavailable: () =>
-+                        _afterTrailer('Vidéo bloquée par YouTube'),
-+                    autoplayTimeout: const Duration(seconds: 12),
++                    onFailed: _afterTrailer,
 +                  ),
 +                ),
 +              ),
@@ -9027,6 +9046,62 @@ index 0000000..da1f5d5
 +    );
 +  }
 +}
+diff --git a/lib/ui/widgets/focus/context_action.dart b/lib/ui/widgets/focus/context_action.dart
+index 97b83c1..657d59d 100644
+--- a/lib/ui/widgets/focus/context_action.dart
++++ b/lib/ui/widgets/focus/context_action.dart
+@@ -5,6 +5,7 @@ import 'package:go_router/go_router.dart';
+ import 'package:moonfin_design/moonfin_design.dart';
+ import 'package:playback_core/playback_core.dart';
+ import 'package:server_core/server_core.dart';
++import 'package:url_launcher/url_launcher.dart';
+ 
+ import '../../../auth/repositories/user_repository.dart';
+ import '../../../data/models/aggregated_item.dart';
+@@ -12,6 +13,7 @@ import '../../../data/offline/connectivity_aware_media_server_client.dart';
+ import '../../../data/offline/offline_catalog.dart';
+ import '../../../data/repositories/item_mutation_repository.dart';
+ import '../../../data/services/media_server_client_factory.dart';
++import '../../../data/services/trailer_lookup.dart';
+ import '../../../data/services/user_data_sync.dart';
+ import '../../../data/utils/merged_copies.dart';
+ import '../../../util/signed_in_server_features.dart';
+@@ -106,6 +108,18 @@ Future<void> _playOnDetails(
+   );
+ }
+ 
++/// Ouvre la bande-annonce dans l'app YouTube, ou une recherche YouTube quand
++/// aucune n'est trouvée.
++Future<void> openTrailerOnYouTube(AggregatedItem item) async {
++  final id = await findTrailerId(item);
++  final uri = id != null
++      ? Uri.https('www.youtube.com', '/watch', {'v': id})
++      : Uri.https('www.youtube.com', '/results', {
++          'search_query': '${trailerTitle(item)} bande annonce',
++        });
++  await launchUrl(uri, mode: LaunchMode.externalApplication);
++}
++
+ /// Takes [item] off the server's resume list and keeps its progress where the
+ /// server can do that (Emby), or clears the progress that keeps it there where
+ /// it can't. Audio always resets, because an audiobook library's Continue row
+@@ -237,6 +251,16 @@ List<ItemContextAction> contextActionsFor(
+   final actions = <ItemContextAction>[];
+   final type = item.type;
+ 
++  if (const {'Movie', 'Series', 'Season', 'Episode'}.contains(type)) {
++    actions.add(
++      ItemContextAction(
++        icon: Icons.movie_outlined,
++        label: 'Bande-annonce (YouTube)',
++        onSelect: () => openTrailerOnYouTube(item),
++      ),
++    );
++  }
++
+   final isMediaType = isContextMediaType(type);
+ 
+   if (isMediaType) {
 diff --git a/lib/ui/widgets/platform_page.dart b/lib/ui/widgets/platform_page.dart
 new file mode 100644
 index 0000000..043e171
@@ -9701,14 +9776,15 @@ index 0000000..1dc88c1
 +}
 diff --git a/lib/ui/widgets/trailer_popup.dart b/lib/ui/widgets/trailer_popup.dart
 new file mode 100644
-index 0000000..a86b579
+index 0000000..b1077a1
 --- /dev/null
 +++ b/lib/ui/widgets/trailer_popup.dart
-@@ -0,0 +1,113 @@
+@@ -0,0 +1,115 @@
 +import 'package:flutter/material.dart';
 +
 +import '../../data/models/aggregated_item.dart';
-+import 'web_youtube_trailer.dart';
++import 'focus/context_action.dart';
++import 'trailer_video.dart';
 +
 +/// Bande-annonce en grand, ouverte en maintenant le doigt sur une affiche.
 +Future<void> showTrailerPopup(
@@ -9770,15 +9846,12 @@ index 0000000..a86b579
 +                  }
 +                  final videoId = snapshot.data;
 +                  if (videoId == null) return _message('Pas de bande-annonce');
-+                  return WebYouTubeTrailer(
++                  return TrailerVideo(
 +                    videoId: videoId,
 +                    muted: _muted,
-+                    loop: false,
-+                    ignorePointer: true,
-+                    onAutoplayFailed: () => _fail('La vidéo n’a pas démarré'),
-+                    onEmbeddedUnavailable: () =>
-+                        _fail('Vidéo bloquée par YouTube'),
-+                    autoplayTimeout: const Duration(seconds: 12),
++                    onStarted: () {},
++                    onCompleted: () {},
++                    onFailed: _fail,
 +                  );
 +                },
 +              ),
@@ -9807,6 +9880,10 @@ index 0000000..a86b579
 +                  ),
 +                ),
 +                TextButton(
++                  onPressed: () => openTrailerOnYouTube(widget.item),
++                  child: const Text('YouTube'),
++                ),
++                TextButton(
 +                  onPressed: () => Navigator.of(context).pop(true),
 +                  child: const Text('Voir la fiche'),
 +                ),
@@ -9814,6 +9891,167 @@ index 0000000..a86b579
 +            ),
 +          ),
 +        ],
++      ),
++    );
++  }
++}
+diff --git a/lib/ui/widgets/trailer_video.dart b/lib/ui/widgets/trailer_video.dart
+new file mode 100644
+index 0000000..c9cce8d
+--- /dev/null
++++ b/lib/ui/widgets/trailer_video.dart
+@@ -0,0 +1,155 @@
++import 'dart:async';
++
++import 'package:flutter/material.dart';
++import 'package:media_kit/media_kit.dart';
++import 'package:media_kit_video/media_kit_video.dart';
++
++import '../../data/services/youtube_stream_resolver.dart';
++import '../../playback/mpv_player_registry.dart';
++import 'web_youtube_trailer.dart';
++
++/// Joue une bande-annonce YouTube avec le lecteur vidéo de l'appli. La page
++/// web YouTube ne sert qu'en secours.
++class TrailerVideo extends StatefulWidget {
++  final String videoId;
++  final bool muted;
++  final VoidCallback onStarted;
++  final VoidCallback onCompleted;
++  final void Function(String message) onFailed;
++
++  const TrailerVideo({
++    super.key,
++    required this.videoId,
++    required this.muted,
++    required this.onStarted,
++    required this.onCompleted,
++    required this.onFailed,
++  });
++
++  @override
++  State<TrailerVideo> createState() => _TrailerVideoState();
++}
++
++class _TrailerVideoState extends State<TrailerVideo> {
++  Player? _player;
++  VideoController? _controller;
++  final _subscriptions = <StreamSubscription<Object?>>[];
++  Timer? _timeout;
++  bool _started = false;
++  bool _useWeb = false;
++
++  @override
++  void initState() {
++    super.initState();
++    unawaited(_open());
++  }
++
++  Future<void> _open() async {
++    try {
++      final stream = await YouTubeStreamResolver.resolve(
++        widget.videoId,
++      ).timeout(const Duration(seconds: 10), onTimeout: () => null);
++      if (!mounted) return;
++      if (stream == null || stream.url.isEmpty) return _fallBack();
++      final player = MpvPlayerRegistry.instance.create(
++        configuration: const PlayerConfiguration(libass: false),
++      );
++      _player = player;
++      final controller = VideoController(player);
++      _subscriptions.add(
++        player.stream.position.listen((position) {
++          if (_started || position <= Duration.zero) return;
++          _started = true;
++          _timeout?.cancel();
++          widget.onStarted();
++        }),
++      );
++      _subscriptions.add(
++        player.stream.completed.listen((done) {
++          if (done && _started) widget.onCompleted();
++        }),
++      );
++      setState(() => _controller = controller);
++      _timeout = Timer(const Duration(seconds: 10), _fallBack);
++      await YouTubeStreamResolver.preferAudioLanguage(
++        player,
++        stream.audioLanguage,
++      );
++      final media = await YouTubeStreamResolver.previewMedia(
++        player,
++        stream.url,
++        youTube: true,
++        headers: YouTubeStreamResolver.youtubeHeaders,
++        maxHeight: 720,
++        audioLanguage: stream.audioLanguage,
++      );
++      if (!mounted || _useWeb) return;
++      await player.setVolume(widget.muted ? 0 : 100);
++      await player.open(media);
++    } catch (_) {
++      _fallBack();
++    }
++  }
++
++  void _fallBack() {
++    if (!mounted || _useWeb || _started) return;
++    _release();
++    setState(() => _useWeb = true);
++  }
++
++  void _release() {
++    _timeout?.cancel();
++    for (final subscription in _subscriptions) {
++      subscription.cancel();
++    }
++    _subscriptions.clear();
++    _controller = null;
++    final player = _player;
++    _player = null;
++    if (player != null) {
++      unawaited(player.stop());
++      unawaited(MpvPlayerRegistry.instance.dispose(player));
++    }
++  }
++
++  @override
++  void didUpdateWidget(covariant TrailerVideo oldWidget) {
++    super.didUpdateWidget(oldWidget);
++    if (oldWidget.muted != widget.muted) {
++      _player?.setVolume(widget.muted ? 0 : 100);
++    }
++  }
++
++  @override
++  void dispose() {
++    _release();
++    super.dispose();
++  }
++
++  @override
++  Widget build(BuildContext context) {
++    if (_useWeb) {
++      return WebYouTubeTrailer(
++        videoId: widget.videoId,
++        muted: widget.muted,
++        loop: false,
++        ignorePointer: true,
++        onPlaybackStarted: widget.onStarted,
++        onCompleted: widget.onCompleted,
++        onAutoplayFailed: () => widget.onFailed('La vidéo n’a pas démarré'),
++        onEmbeddedUnavailable: () =>
++            widget.onFailed('Vidéo bloquée par YouTube'),
++        autoplayTimeout: const Duration(seconds: 12),
++      );
++    }
++    final controller = _controller;
++    if (controller == null) return const SizedBox.shrink();
++    return IgnorePointer(
++      child: Video(
++        controller: controller,
++        controls: NoVideoControls,
++        fill: Colors.black,
 +      ),
 +    );
 +  }
