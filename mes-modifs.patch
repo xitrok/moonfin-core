@@ -7044,6 +7044,246 @@ cs>R;_0n;C^bqotJrvLx|07*qoM6N<$g8!LB;{X5v
 literal 0
 HcmV?d00001
 
+diff --git a/lib/data/services/justwatch_charts.dart b/lib/data/services/justwatch_charts.dart
+new file mode 100644
+index 0000000..a9e3d0f
+--- /dev/null
++++ b/lib/data/services/justwatch_charts.dart
+@@ -0,0 +1,234 @@
++import 'package:dio/dio.dart';
++import 'package:flutter/foundation.dart';
++
++import 'custom_external_lists_service.dart';
++
++typedef _Entry = ({
++  ImdbExternalListItem item,
++  DateTime? date,
++  double score,
++  int votes,
++});
++
++/// Tendances par plateforme en France, lues sur JustWatch.
++///
++/// Accès gratuit mais non officiel : il peut changer sans prévenir. En cas
++/// d'échec la liste est vide et l'appli garde son Top 10 de secours.
++class JustWatchCharts {
++  static final _dio = Dio(
++    BaseOptions(
++      connectTimeout: const Duration(seconds: 8),
++      receiveTimeout: const Duration(seconds: 8),
++    ),
++  );
++  static const _url = 'https://apis.justwatch.com/graphql';
++  static const _maxAge = Duration(hours: 6);
++  static final _cache = <String, (DateTime, List<ImdbExternalListItem>)>{};
++
++  /// Noms acceptés pour chaque plateforme, sans espaces et en minuscules.
++  static const _names = {
++    'netflix': ['netflix'],
++    'apple': ['appletvplus', 'appletv+'],
++    'disney': ['disneyplus', 'disney+'],
++    'canal': ['canalplus', 'canal+'],
++    'prime': ['amazonprime', 'amazonprimevideo', 'primevideo'],
++  };
++
++  static Map<String, String>? _codes;
++
++  static Future<Map<String, dynamic>> _query(
++    String query,
++    Map<String, Object> variables,
++  ) async {
++    final response = await _dio.post<Map<String, dynamic>>(
++      _url,
++      data: {'query': query, 'variables': variables},
++    );
++    return response.data?['data'] as Map<String, dynamic>? ?? const {};
++  }
++
++  /// Le code JustWatch de la plateforme, demandé au service lui-même.
++  static Future<String?> _code(String platform) async {
++    if (_codes == null) {
++      final data = await _query(
++        r'query Providers($country: Country!) { '
++        r'packages(country: $country, platform: WEB, includeAddons: true) '
++        '{ shortName technicalName clearName } }',
++        {'country': 'FR'},
++      );
++      final codes = <String, String>{};
++      for (final package in (data['packages'] as List? ?? const [])) {
++        if (package is! Map) continue;
++        final names = [package['technicalName'], package['clearName']]
++            .map((n) => '$n'.toLowerCase().replaceAll(' ', ''));
++        for (final entry in _names.entries) {
++          if (names.any(entry.value.contains)) {
++            codes.putIfAbsent(entry.key, () => '${package['shortName']}');
++          }
++        }
++      }
++      if (codes.isEmpty) return null;
++      _codes = codes;
++    }
++    return _codes![platform];
++  }
++
++  /// Les tendances de [platform] : les séries puis les films, dans l'ordre.
++  static Future<List<ImdbExternalListItem>> trending(String platform) async {
++    final cached = _cache[platform];
++    if (cached != null && DateTime.now().difference(cached.$1) < _maxAge) {
++      return cached.$2;
++    }
++    try {
++      final code = await _code(platform);
++      if (code == null) return const [];
++      final lists = await Future.wait([
++        _chart(code, 'SHOW', 'Series'),
++        _chart(code, 'MOVIE', 'Movie'),
++      ]);
++      final items = [for (final list in lists) ...list];
++      if (items.isNotEmpty) _cache[platform] = (DateTime.now(), items);
++      return items;
++    } catch (e) {
++      debugPrint('[JustWatch] $platform: $e');
++      return const [];
++    }
++  }
++
++  /// Nouveautés (sorties des 4 derniers mois, la plus récente d'abord) ou
++  /// mieux notés (note IMDb, avec au moins 10 000 votes), toutes plateformes.
++  static Future<List<ImdbExternalListItem>> discover(
++    String type, {
++    required bool newest,
++    String? platform,
++  }) async {
++    final key = '$type/${platform ?? ''}';
++    try {
++      final code = platform == null ? null : await _code(platform);
++      if (platform != null && code == null) return const [];
++      final pool = await (_pools[key] ??= _pool(type, code));
++      if (pool.isEmpty) _pools.remove(key);
++      final now = DateTime.now();
++      final since = now.subtract(const Duration(days: 120));
++      final kept = [
++        for (final entry in pool)
++          if (newest
++              ? entry.date != null &&
++                    entry.date!.isAfter(since) &&
++                    !entry.date!.isAfter(now)
++              : entry.votes >= 10000)
++            entry,
++      ];
++      kept.sort(
++        (a, b) => newest
++            ? b.date!.compareTo(a.date!)
++            : b.score.compareTo(a.score),
++      );
++      return [for (final entry in kept) entry.item];
++    } catch (e) {
++      _pools.remove(key);
++      debugPrint('[JustWatch] $type: $e');
++      return const [];
++    }
++  }
++
++  static final _pools = <String, Future<List<_Entry>>>{};
++
++  /// Les titres du moment et les plus populaires, sans doublon.
++  static Future<List<_Entry>> _pool(String type, String? code) async {
++    Future<List<_Entry>> load(String sort) async {
++      final data = await _query(
++        r'query Discover($country: Country!, $language: Language!, '
++        r'$filter: TitleFilter) { '
++        r'popularTitles(country: $country, filter: $filter, first: 100, '
++        'sortBy: $sort, sortRandomSeed: 0) { edges { node { '
++        r'content(country: $country, language: $language) { '
++        'title originalReleaseYear originalReleaseDate '
++        'externalIds { imdbId tmdbId } '
++        'scoring { imdbScore imdbVotes } } } } } }',
++        {
++          'country': 'FR',
++          'language': 'fr',
++          'filter': {
++            'objectTypes': [type == 'Series' ? 'SHOW' : 'MOVIE'],
++            if (code != null) 'packages': [code],
++          },
++        },
++      );
++      final entries = <_Entry>[];
++      for (final edge
++          in data['popularTitles']?['edges'] as List? ?? const []) {
++        final content = edge?['node']?['content'];
++        if (content is! Map) continue;
++        final ids = content['externalIds'];
++        final imdb = ids?['imdbId']?.toString() ?? '';
++        final tmdb = ids?['tmdbId']?.toString() ?? '';
++        if (imdb.isEmpty && tmdb.isEmpty) continue;
++        final scoring = content['scoring'];
++        entries.add((
++          item: ImdbExternalListItem(
++            imdbId: imdb,
++            tmdbId: tmdb,
++            title: content['title']?.toString() ?? '',
++            year: (content['originalReleaseYear'] as num?)?.toInt(),
++            type: type,
++          ),
++          date: DateTime.tryParse('${content['originalReleaseDate']}'),
++          score: (scoring?['imdbScore'] as num?)?.toDouble() ?? 0,
++          votes: (scoring?['imdbVotes'] as num?)?.toInt() ?? 0,
++        ));
++      }
++      return entries;
++    }
++
++    final lists = await Future.wait([load('TRENDING'), load('POPULAR')]);
++    return {
++      for (final list in lists)
++        for (final entry in list)
++          '${entry.item.imdbId}/${entry.item.tmdbId}': entry,
++    }.values.toList();
++  }
++
++  static Future<List<ImdbExternalListItem>> _chart(
++    String code,
++    String objectType,
++    String type,
++  ) async {
++    final data = await _query(
++      r'query Trending($country: Country!, $language: Language!, '
++      r'$filter: TitleFilter) { '
++      r'popularTitles(country: $country, filter: $filter, first: 100, '
++      'sortBy: TRENDING, sortRandomSeed: 0) { edges { node { '
++      r'content(country: $country, language: $language) { '
++      'title originalReleaseYear externalIds { imdbId tmdbId } } } } } }',
++      {
++        'country': 'FR',
++        'language': 'fr',
++        'filter': {
++          'packages': [code],
++          'objectTypes': [objectType],
++        },
++      },
++    );
++    final edges = data['popularTitles']?['edges'] as List? ?? const [];
++    final items = <ImdbExternalListItem>[];
++    for (final edge in edges) {
++      final content = edge?['node']?['content'];
++      if (content is! Map) continue;
++      final ids = content['externalIds'];
++      final imdb = ids?['imdbId']?.toString() ?? '';
++      final tmdb = ids?['tmdbId']?.toString() ?? '';
++      if (imdb.isEmpty && tmdb.isEmpty) continue;
++      items.add(
++        ImdbExternalListItem(
++          imdbId: imdb,
++          tmdbId: tmdb,
++          title: content['title']?.toString() ?? '',
++          year: (content['originalReleaseYear'] as num?)?.toInt(),
++          type: type,
++        ),
++      );
++    }
++    return items;
++  }
++}
 diff --git a/lib/data/services/row_data_source.dart b/lib/data/services/row_data_source.dart
 index bd1abb1..717fd2b 100644
 --- a/lib/data/services/row_data_source.dart
@@ -7183,7 +7423,7 @@ index 81d030d..9f9c4bb 100644
      _getIt<AutoDownloadService>().onEpisodeStopped(item.serverId);
    }
 diff --git a/lib/ui/screens/home/home_screen.dart b/lib/ui/screens/home/home_screen.dart
-index ce6dd2c..b0d288a 100644
+index ce6dd2c..a5924dd 100644
 --- a/lib/ui/screens/home/home_screen.dart
 +++ b/lib/ui/screens/home/home_screen.dart
 @@ -79,6 +79,11 @@ import '../../widgets/info_area.dart';
@@ -7210,7 +7450,7 @@ index ce6dd2c..b0d288a 100644
      _computeRowPeek(rows, rowExtents, posterSize);
      // A peeking row already sits well below the info area, so it needs no band
      // reserved for it.
-@@ -5060,6 +5068,357 @@ class HomeRowListState extends State<HomeRowList>
+@@ -5060,6 +5068,491 @@ class HomeRowListState extends State<HomeRowList>
      );
    }
  
@@ -7221,7 +7461,10 @@ index ce6dd2c..b0d288a 100644
 +
 +  String _sectionImageUrl(AggregatedItem item) => widget.viewModel
 +      .imageApiForServer(item.serverId)
-+      .getPrimaryImageUrl(item.id, maxWidth: 480);
++      .getPrimaryImageUrl(
++        item.type == 'Episode' ? item.seriesId ?? item.id : item.id,
++        maxWidth: 480,
++      );
 +
 +  void _openSectionItem(AggregatedItem item) {
 +    if (item.serverId == 'seerr') {
@@ -7243,66 +7486,109 @@ index ce6dd2c..b0d288a 100644
 +    });
 +  }
 +
++  final _autoSections = <String, Future<List<RowSection>>>{};
++  final _resumes = <String, (Object?, Future<List<AggregatedItem>>)>{};
++
++  Future<List<AggregatedItem>> _resumeItems(
++    HomeViewModel source,
++    String section,
++  ) {
++    final stamp = source.resumeStamp;
++    var cached = _resumes[section];
++    if (cached == null || !identical(cached.$1, stamp)) {
++      cached = (
++        stamp,
++        source.resumeOfType(section == 'films' ? 'Movie' : 'Episode'),
++      );
++      _resumes[section] = cached;
++    }
++    return cached.$2;
++  }
++
++  /// Les rangées automatiques des onglets Films et Séries, sans aucune liste.
++  Future<List<RowSection>> _loadAutoSections(
++    HomeViewModel source,
++    String section,
++  ) async {
++    final films = section == 'films';
++    final type = films ? 'Movie' : 'Series';
++    final rows = [
++      ('Nouveautés', 'PremiereDate'),
++      films
++          ? ('Derniers ajouts', 'DateCreated')
++          : ('Nouveaux épisodes', 'DateLastContentAdded'),
++      ('Les mieux notés', 'CommunityRating'),
++    ];
++    final items = await Future.wait([
++      for (final row in rows) source.sortedItems(type, row.$2),
++    ]);
++    // Nouveautés et mieux notés viennent de JustWatch ; le tri du serveur ne
++    // sert que s'il ne répond pas.
++    final external = await Future.wait([
++      source.discoverItems(type, newest: true),
++      source.discoverItems(type, newest: false),
++    ]);
++    if (external[0].isNotEmpty) items[0] = external[0];
++    if (external[1].isNotEmpty) items[2] = external[1];
++    return [
++      for (var i = 0; i < rows.length; i++)
++        (title: rows[i].$1, items: items[i]),
++    ];
++  }
++
++  /// Six titres avec une image large, les nouveautés en premier.
++  List<AggregatedItem> _featuredOf(List<RowSection> sections) {
++    final picked = <String, AggregatedItem>{};
++    for (final section in sections) {
++      for (final item in section.items) {
++        final backdrops = item.rawData['BackdropImageTags'];
++        if (item.serverId != 'seerr' &&
++            backdrops is List &&
++            backdrops.isNotEmpty) {
++          picked.putIfAbsent(item.id, () => item);
++        }
++      }
++    }
++    return picked.values.take(6).toList();
++  }
++
 +  Widget _sectionPage(HomeViewModel source, String section) {
-+    return Material(
-+      color: const Color(0xFF0B0B0F),
-+      child: ListenableBuilder(
-+        listenable: source,
-+        builder: (context, _) {
-+          final rows = source.rowsFor(section);
-+          _loadRouted(source, rows);
-+          final prefix = section == 'films' ? 'Films' : 'Séries';
-+          return ListView(
-+            padding: EdgeInsets.only(
-+              top: MediaQuery.paddingOf(context).top + 12,
-+              bottom: 140,
++    final films = section == 'films';
++    final title = films ? 'Films' : 'Séries';
++    return ListenableBuilder(
++      listenable: source,
++      builder: (context, _) {
++        final rows = source.rowsFor(section);
++        _loadRouted(source, rows);
++        return FutureBuilder<List<AggregatedItem>>(
++          future: _resumeItems(source, section),
++          builder: (context, resume) => FutureBuilder<List<RowSection>>(
++            future: _autoSections[section] ??= _loadAutoSections(
++              source,
++              section,
 +            ),
-+            children: [
-+              Padding(
-+                padding: const EdgeInsets.symmetric(horizontal: 20),
-+                child: Text(
-+                  prefix,
-+                  style: const TextStyle(
-+                    color: Colors.white,
-+                    fontSize: 30,
-+                    fontWeight: FontWeight.w900,
-+                  ),
-+                ),
-+              ),
-+              Padding(
-+                padding: const EdgeInsets.fromLTRB(20, 16, 20, 0),
-+                child: FilledButton.icon(
-+                  onPressed: () => _openSectionCatalog(section),
-+                  style: FilledButton.styleFrom(
-+                    backgroundColor: Colors.white,
-+                    foregroundColor: Colors.black,
-+                    minimumSize: const Size.fromHeight(46),
-+                    shape: const StadiumBorder(),
-+                  ),
-+                  icon: const Icon(Icons.grid_view_rounded, size: 20),
-+                  label: const Text(
-+                    'Voir tout le catalogue',
-+                    style: TextStyle(fontWeight: FontWeight.bold),
-+                  ),
-+                ),
-+              ),
-+              if (rows.isEmpty)
-+                Padding(
-+                  padding: const EdgeInsets.all(24),
-+                  child: Text(
-+                    'Nomme une rangée « $prefix/… » pour la voir ici.',
-+                    style: const TextStyle(color: Colors.white70),
-+                  ),
-+                ),
-+              SectionRows(
-+                sections: _sectionsOf(rows),
-+                imageUrlFor: _sectionImageUrl,
-+                onTap: _openSectionItem,
-+              ),
-+            ],
-+          );
-+        },
-+      ),
++            builder: (context, auto) => PlatformPage(
++              title: title,
++              color: films ? const Color(0xFF1E1233) : const Color(0xFF0B2A2C),
++              loading: auto.connectionState != ConnectionState.done,
++              emptyText: 'Aucun titre pour le moment.',
++              sections: [
++                (title: 'Reprendre', items: resume.data ?? const []),
++                ..._sectionsOf(rows),
++                ...?auto.data,
++              ],
++              imageUrlFor: _sectionImageUrl,
++              onTap: _openSectionItem,
++              seeAllLabel: 'Voir tout le catalogue',
++              onSeeAll: () => _openSectionCatalog(section),
++              featured: _featuredOf(auto.data ?? const []),
++              featuredImageUrlFor: (item) => widget.viewModel
++                  .imageApiForServer(item.serverId)
++                  .getBackdropImageUrl(item.id, maxWidth: 1280),
++            ),
++          ),
++        );
++      },
 +    );
 +  }
 +
@@ -7338,8 +7624,20 @@ index ce6dd2c..b0d288a 100644
 +    }
 +
 +    final chartItems = popular();
-+    Future<({List<AggregatedItem> popular, List<AggregatedItem> owned})>
++    Future<({
++      List<AggregatedItem> popular,
++      List<AggregatedItem> owned,
++      List<AggregatedItem> trending,
++      List<AggregatedItem> charted,
++      List<AggregatedItem> fresh,
++    })>
 +    content() async {
++      final trending = source.weeklyTrending();
++      final charted = source.justWatchItems(match);
++      final fresh = Future.wait([
++        source.discoverItems('Series', newest: true, platform: match),
++        source.discoverItems('Movie', newest: true, platform: match),
++      ]);
 +      final libraries = await _platformLibraries(match);
 +      final owned = await Future.wait([
 +        for (final library in libraries) source.libraryItems(library.id),
@@ -7347,6 +7645,9 @@ index ce6dd2c..b0d288a 100644
 +      return (
 +        popular: await chartItems,
 +        owned: [for (final list in owned) ...list],
++        trending: await trending,
++        charted: await charted,
++        fresh: [for (final list in await fresh) ...list],
 +      );
 +    }
 +
@@ -7375,7 +7676,13 @@ index ce6dd2c..b0d288a 100644
 +              final mine = source.rowsFor(match);
 +              if (mine.isNotEmpty) _loadRouted(source, mine);
 +              return FutureBuilder<
-+                ({List<AggregatedItem> popular, List<AggregatedItem> owned})
++                ({
++      List<AggregatedItem> popular,
++      List<AggregatedItem> owned,
++      List<AggregatedItem> trending,
++      List<AggregatedItem> charted,
++      List<AggregatedItem> fresh,
++    })
 +              >(
 +                future: future,
 +                builder: (context, snapshot) {
@@ -7389,6 +7696,70 @@ index ce6dd2c..b0d288a 100644
 +                    for (final item in owned.isNotEmpty ? owned : all)
 +                      if (item.type == type) item,
 +                  ];
++                  // Top 10 de la semaine : d'abord les tendances de la semaine
++                  // présentes sur la plateforme, puis on complète avec des
++                  // sorties récentes. Les vieux titres hors tendances sont
++                  // écartés.
++                  final trending =
++                      snapshot.data?.trending ?? const <AggregatedItem>[];
++                  List<AggregatedItem> topTen(String type) {
++                    double rating(AggregatedItem item) =>
++                        (item.rawData['CommunityRating'] as num?)
++                            ?.toDouble() ??
++                        0;
++                    bool recent(AggregatedItem item) =>
++                        (item.rawData['ProductionYear'] as num? ?? 0) >=
++                        DateTime.now().year - 1;
++                    final bestOwned = [...owned]
++                      ..sort((a, b) => rating(b).compareTo(rating(a)));
++                    final onPlatform = {
++                      for (final item in all) item.id,
++                      for (final item in owned) item.id,
++                    };
++                    final ranked = <String, AggregatedItem>{
++                      for (final item in trending)
++                        if (item.type == type && onPlatform.contains(item.id))
++                          item.id: item,
++                    };
++                    for (final item in [...all, ...bestOwned]) {
++                      if (item.type == type && recent(item)) {
++                        ranked.putIfAbsent(item.id, () => item);
++                      }
++                    }
++                    return ranked.values.take(10).toList();
++                  }
++
++                  // JustWatch d'abord ; le Top 10 calculé ci-dessus ne sert
++                  // que si JustWatch ne répond pas.
++                  final charted =
++                      snapshot.data?.charted ?? const <AggregatedItem>[];
++                  ({String title, List<AggregatedItem> items}) topSection(
++                    String type,
++                    String label,
++                  ) {
++                    final real = {
++                      for (final item in charted)
++                        if (item.type == type) item.id: item,
++                    }.values.take(10).toList();
++                    return real.isNotEmpty
++                        ? (title: 'Top 10 $label en France', items: real)
++                        : (
++                            title: 'Top 10 $label de la semaine',
++                            items: topTen(type),
++                          );
++                  }
++
++                  final fresh =
++                      snapshot.data?.fresh ?? const <AggregatedItem>[];
++                  List<AggregatedItem> newOf(String type) => [
++                    for (final item in fresh)
++                      if (item.type == type) item,
++                  ];
++
++                  final hasOwnTopTen = mine.any(
++                    (row) => row.title.toLowerCase().contains('top 10'),
++                  );
++
 +                  return PlatformPage(
 +                    logoAsset: logo,
 +                    color: colors[match]!,
@@ -7396,10 +7767,13 @@ index ce6dd2c..b0d288a 100644
 +                        snapshot.connectionState != ConnectionState.done,
 +                    emptyText: 'Nomme une rangée « $name/… » pour la voir ici.',
 +                    sections: [
-+                      if (mine.isNotEmpty)
-+                        ..._sectionsOf(mine)
-+                      else
-+                        (title: 'Populaire sur $name', items: all),
++                      if (mine.isNotEmpty) ..._sectionsOf(mine),
++                      if (!hasOwnTopTen) ...[
++                        topSection('Series', 'séries'),
++                        topSection('Movie', 'films'),
++                      ],
++                      (title: 'Nouvelles séries', items: newOf('Series')),
++                      (title: 'Nouveaux films', items: newOf('Movie')),
 +                      if (mine.isEmpty || owned.isNotEmpty) ...[
 +                        (title: 'Séries', items: ofType('Series')),
 +                        (title: 'Films', items: ofType('Movie')),
@@ -7568,7 +7942,7 @@ index ce6dd2c..b0d288a 100644
    String _localizedRowTitle(HomeRow row, AppLocalizations l10n) {
      final merge = widget.prefs.effectiveMergeContinueWatchingNextUp;
      return localizeHomeRowTitle(
-@@ -5095,6 +5454,7 @@ class HomeRowListState extends State<HomeRowList>
+@@ -5095,6 +5588,7 @@ class HomeRowListState extends State<HomeRowList>
        } catch (_) {}
        final source = rowConfig['source'] as String? ?? 'imdb';
        final type = rowConfig['type'] as String? ?? 'user_list';
@@ -7576,7 +7950,7 @@ index ce6dd2c..b0d288a 100644
        final sourceLabel = switch (source) {
          'imdb' => 'IMDb',
          'tmdb' => 'TMDB',
-@@ -5198,6 +5558,23 @@ class HomeRowListState extends State<HomeRowList>
+@@ -5198,6 +5692,23 @@ class HomeRowListState extends State<HomeRowList>
  
    @override
    Widget build(BuildContext context) {
@@ -7600,7 +7974,7 @@ index ce6dd2c..b0d288a 100644
      final list = _buildRows(context);
      final topBar = widget.topBar;
      if (topBar == null) return list;
-@@ -5600,7 +5977,8 @@ class HomeRowListState extends State<HomeRowList>
+@@ -5600,7 +6111,8 @@ class HomeRowListState extends State<HomeRowList>
                      if (reuseRows &&
                          kept != null &&
                          identical(kept.row, row) &&
@@ -7610,7 +7984,7 @@ index ce6dd2c..b0d288a 100644
                        return kept.widget;
                      }
                      final l10n = AppLocalizations.of(context);
-@@ -5642,6 +6020,38 @@ class HomeRowListState extends State<HomeRowList>
+@@ -5642,6 +6154,38 @@ class HomeRowListState extends State<HomeRowList>
                          posterSize: posterSize,
                          rowIndex: rowIndex,
                        );
@@ -7649,7 +8023,7 @@ index ce6dd2c..b0d288a 100644
                      } else {
                        rowChild = _buildMediaRow(
                          row: row,
-@@ -5657,18 +6067,36 @@ class HomeRowListState extends State<HomeRowList>
+@@ -5657,18 +6201,36 @@ class HomeRowListState extends State<HomeRowList>
                      }
  
                      final contentHeight = _rowContentHeight(row, posterSize, prefs);
@@ -7689,17 +8063,18 @@ index ce6dd2c..b0d288a 100644
                          ? ListenableBuilder(
                              listenable:
 diff --git a/lib/ui/screens/home/home_view_model.dart b/lib/ui/screens/home/home_view_model.dart
-index a50f66e..65fa3d4 100644
+index a50f66e..0973e05 100644
 --- a/lib/ui/screens/home/home_view_model.dart
 +++ b/lib/ui/screens/home/home_view_model.dart
-@@ -1,4 +1,6 @@
+@@ -1,4 +1,7 @@
  import 'dart:async';
 +import '../../widgets/row_routing.dart';
 +import '../../../data/services/series_resume.dart';
++import '../../../data/services/justwatch_charts.dart';
  import 'dart:convert';
  import 'dart:io';
  
-@@ -88,9 +90,23 @@ class HomeViewModel extends ChangeNotifier implements HomeRowSource {
+@@ -88,9 +91,23 @@ class HomeViewModel extends ChangeNotifier implements HomeRowSource {
          ? _rows
          : _rows.where((row) => !_isEmptySectionPlaceholder(row)).toList();
      final party = _watchPartyRow;
@@ -7724,7 +8099,7 @@ index a50f66e..65fa3d4 100644
    /// The Watch Parties row, first while rooms exist. It isn't one of the
    /// layout's sections, so it never reaches the row cache.
    HomeRow? _watchPartyRow;
-@@ -1176,7 +1192,7 @@ class HomeViewModel extends ChangeNotifier implements HomeRowSource {
+@@ -1176,7 +1193,7 @@ class HomeViewModel extends ChangeNotifier implements HomeRowSource {
            () => _multiServerEnabled
                ? _multiServerRepo.getAggregatedResume()
                : _dataSource.loadResume(_serverId),
@@ -7733,7 +8108,7 @@ index a50f66e..65fa3d4 100644
          ),
          _refreshRowInPlace(
            'nextUp',
-@@ -1190,7 +1206,7 @@ class HomeViewModel extends ChangeNotifier implements HomeRowSource {
+@@ -1190,7 +1207,7 @@ class HomeViewModel extends ChangeNotifier implements HomeRowSource {
            () => _multiServerEnabled
                ? _multiServerRepo.getAggregatedResumeAudio()
                : _dataSource.loadResumeAudio(_serverId),
@@ -7742,7 +8117,7 @@ index a50f66e..65fa3d4 100644
          ),
        ]);
      } finally {
-@@ -1341,7 +1357,7 @@ class HomeViewModel extends ChangeNotifier implements HomeRowSource {
+@@ -1341,7 +1358,7 @@ class HomeViewModel extends ChangeNotifier implements HomeRowSource {
      String rowId,
    ) => switch (rowId) {
      'nextUp' => _prefs.filterNextUp,
@@ -7751,7 +8126,7 @@ index a50f66e..65fa3d4 100644
      _ => null,
    };
  
-@@ -1644,12 +1660,12 @@ class HomeViewModel extends ChangeNotifier implements HomeRowSource {
+@@ -1644,12 +1661,12 @@ class HomeViewModel extends ChangeNotifier implements HomeRowSource {
          final row = _multiServerEnabled
              ? await _multiServerRepo.getAggregatedResume()
              : await _dataSource.loadResume(_serverId);
@@ -7766,7 +8141,7 @@ index a50f66e..65fa3d4 100644
        case HomeSectionType.nextUp:
          final row = _multiServerEnabled
              ? await _multiServerRepo.getAggregatedNextUp()
-@@ -2664,10 +2680,12 @@ class HomeViewModel extends ChangeNotifier implements HomeRowSource {
+@@ -2664,10 +2681,12 @@ class HomeViewModel extends ChangeNotifier implements HomeRowSource {
    void _applyMergedResumeRows(HomeRow? resumeRow, HomeRow? nextUpRow) {
      if (resumeRow == null && nextUpRow == null) return;
      _updateIosWidget(playbackOnly: true);
@@ -7783,7 +8158,7 @@ index a50f66e..65fa3d4 100644
      final existing = _rows.firstWhereOrNull((r) => r.id == 'resume');
      if (existing != null &&
          keepsPagedRow(
-@@ -2733,12 +2751,12 @@ class HomeViewModel extends ChangeNotifier implements HomeRowSource {
+@@ -2733,12 +2752,12 @@ class HomeViewModel extends ChangeNotifier implements HomeRowSource {
      _rowOffsets[row.id] = offset + _rowPageSize;
  
      final appended = appendNewArrivals(row.items, [
@@ -7799,7 +8174,7 @@ index a50f66e..65fa3d4 100644
      final index = _rows.indexWhere((r) => r.id == row.id);
      if (index < 0) return;
      _rows = List.of(_rows);
-@@ -2749,6 +2767,81 @@ class HomeViewModel extends ChangeNotifier implements HomeRowSource {
+@@ -2749,6 +2768,204 @@ class HomeViewModel extends ChangeNotifier implements HomeRowSource {
      notifyListeners();
    }
  
@@ -7824,6 +8199,129 @@ index a50f66e..65fa3d4 100644
 +      );
 +      if (items.isEmpty) items = await service.fetchCustomRow(config);
 +      return await _externalListCards(items);
++    } catch (_) {
++      return const [];
++    }
++  }
++
++  /// Les tendances JustWatch d'une plateforme présentes sur le serveur.
++  Future<List<AggregatedItem>> justWatchItems(String platform) async {
++    try {
++      return await _externalListCards(await JustWatchCharts.trending(platform));
++    } catch (_) {
++      return const [];
++    }
++  }
++
++  /// Nouveautés ou mieux notés selon JustWatch, limités au serveur.
++  Future<List<AggregatedItem>> discoverItems(
++    String type, {
++    required bool newest,
++    String? platform,
++  }) async {
++    try {
++      final cards = await _externalListCards(
++        await JustWatchCharts.discover(
++          type,
++          newest: newest,
++          platform: platform,
++        ),
++      );
++      return cards.where((i) => i.serverId != 'seerr').take(30).toList();
++    } catch (_) {
++      return const [];
++    }
++  }
++
++  /// Les tendances TMDB de la semaine (films puis séries), dans leur ordre,
++  /// limitées aux titres présents sur le serveur.
++  Future<List<AggregatedItem>> weeklyTrending() async {
++    final service = GetIt.instance<CustomExternalListsService>();
++    Future<List<AggregatedItem>> load(
++      HomeSectionType type,
++      String rowId,
++    ) async {
++      try {
++        final config = HomeSectionConfig.pluginDynamic(
++          serverId: 'seerr',
++          pluginSection: rowId,
++          pluginDisplayText: rowId,
++          pluginSource: HomeSectionPluginSource.custom,
++          pluginAdditionalData: jsonEncode({
++            'source': 'tmdb_chart',
++            'type': tmdbChartPaths[type],
++          }),
++        );
++        var items = await service.loadCustomRowFromCache(
++          config,
++          maxAge: CustomExternalListsService.cacheMaxAge,
++        );
++        if (items.isEmpty) items = await service.fetchCustomRow(config);
++        return await _externalListCards(items);
++      } catch (_) {
++        return const [];
++      }
++    }
++
++    final lists = await Future.wait([
++      load(
++        HomeSectionType.tmdbTrendingMovieWeekly,
++        'tmdb_trending_movie_weekly',
++      ),
++      load(HomeSectionType.tmdbTrendingTvWeekly, 'tmdb_trending_tv_weekly'),
++    ]);
++    return [for (final list in lists) ...list];
++  }
++
++  /// Les films, ou les épisodes (un par série), commencés et pas terminés.
++  Future<List<AggregatedItem>> resumeOfType(String type) async {
++    try {
++      final response = await GetIt.instance<MediaServerClient>().itemsApi
++          .getResumeItems(
++            includeItemTypes: [type],
++            mediaTypes: 'Video',
++            limit: 30,
++          );
++      return _filterResume([
++        for (final raw in (response['Items'] as List? ?? const []))
++          if (raw is Map)
++            AggregatedItem(
++              id: raw['Id'].toString(),
++              serverId: _serverId,
++              rawData: raw.cast<String, dynamic>(),
++            ),
++      ]);
++    } catch (_) {
++      return const [];
++    }
++  }
++
++  /// La liste actuelle de « Continuer à regarder » : elle change après chaque
++  /// lecture, ce qui indique qu'il faut recharger les rangées « Reprendre ».
++  Object? get resumeStamp =>
++      _rows.firstWhereOrNull((r) => r.id == 'resume')?.items;
++
++  /// Les 30 premiers titres d'un type sur tout le serveur, triés par [sortBy].
++  Future<List<AggregatedItem>> sortedItems(String type, String sortBy) async {
++    try {
++      final response = await GetIt.instance<MediaServerClient>().itemsApi
++          .getItems(
++            includeItemTypes: [type],
++            recursive: true,
++            sortBy: sortBy,
++            sortOrder: 'Descending',
++            limit: 30,
++            fields: 'Overview,CommunityRating,ProductionYear',
++          );
++      return [
++        for (final raw in (response['Items'] as List? ?? const []))
++          if (raw is Map)
++            AggregatedItem(
++              id: raw['Id'].toString(),
++              serverId: _serverId,
++              rawData: raw.cast<String, dynamic>(),
++            ),
++      ];
 +    } catch (_) {
 +      return const [];
 +    }
@@ -8003,22 +8501,184 @@ index 12200f3..4726d20 100644
        case BottomNavItemKind.tab:
          final tab = item.tab!;
          if (tab == BottomNavTab.libraries) {
-diff --git a/lib/ui/widgets/platform_page.dart b/lib/ui/widgets/platform_page.dart
+diff --git a/lib/ui/widgets/featured_carousel.dart b/lib/ui/widgets/featured_carousel.dart
 new file mode 100644
-index 0000000..370858d
+index 0000000..17b6895
 --- /dev/null
-+++ b/lib/ui/widgets/platform_page.dart
-@@ -0,0 +1,287 @@
++++ b/lib/ui/widgets/featured_carousel.dart
+@@ -0,0 +1,153 @@
++import 'dart:async';
++
 +import 'package:flutter/material.dart';
 +
 +import '../../data/models/aggregated_item.dart';
 +import 'bounded_network_image.dart';
++
++/// Grande bannière qui défile : images larges au format 16/9, donc jamais
++/// agrandies ni coupées.
++class FeaturedCarousel extends StatefulWidget {
++  final List<AggregatedItem> items;
++  final String Function(AggregatedItem item) imageUrlFor;
++  final void Function(AggregatedItem item) onTap;
++
++  const FeaturedCarousel({
++    super.key,
++    required this.items,
++    required this.imageUrlFor,
++    required this.onTap,
++  });
++
++  @override
++  State<FeaturedCarousel> createState() => _FeaturedCarouselState();
++}
++
++class _FeaturedCarouselState extends State<FeaturedCarousel> {
++  final _controller = PageController();
++  Timer? _timer;
++  int _page = 0;
++
++  @override
++  void initState() {
++    super.initState();
++    _restartTimer();
++  }
++
++  /// Relancé à chaque changement d'image, pour laisser 6 s après un glissement.
++  void _restartTimer() {
++    _timer?.cancel();
++    _timer = Timer(const Duration(seconds: 6), () {
++      if (!mounted || !_controller.hasClients || widget.items.length < 2) return;
++      _controller.animateToPage(
++        (_page + 1) % widget.items.length,
++        duration: const Duration(milliseconds: 500),
++        curve: Curves.easeInOut,
++      );
++    });
++  }
++
++  @override
++  void dispose() {
++    _timer?.cancel();
++    _controller.dispose();
++    super.dispose();
++  }
++
++  @override
++  Widget build(BuildContext context) {
++    return Column(
++      children: [
++        AspectRatio(
++          aspectRatio: 16 / 9,
++          child: PageView.builder(
++            controller: _controller,
++            itemCount: widget.items.length,
++            onPageChanged: (page) {
++              setState(() => _page = page);
++              _restartTimer();
++            },
++            itemBuilder: (_, index) => _slide(widget.items[index]),
++          ),
++        ),
++        const SizedBox(height: 10),
++        Row(
++          mainAxisAlignment: MainAxisAlignment.center,
++          children: [
++            for (var i = 0; i < widget.items.length; i++)
++              Container(
++                width: i == _page ? 18 : 6,
++                height: 6,
++                margin: const EdgeInsets.symmetric(horizontal: 3),
++                decoration: BoxDecoration(
++                  color: i == _page ? Colors.white : Colors.white38,
++                  borderRadius: BorderRadius.circular(3),
++                ),
++              ),
++          ],
++        ),
++      ],
++    );
++  }
++
++  Widget _slide(AggregatedItem item) {
++    final overview = (item.rawData['Overview'] as String? ?? '').trim();
++    return GestureDetector(
++      onTap: () => widget.onTap(item),
++      child: Stack(
++        fit: StackFit.expand,
++        children: [
++          BoundedNetworkImage(
++            imageUrl: widget.imageUrlFor(item),
++            fit: BoxFit.cover,
++            errorBuilder: (_, _, _) => const SizedBox.shrink(),
++          ),
++          const DecoratedBox(
++            decoration: BoxDecoration(
++              gradient: LinearGradient(
++                begin: Alignment.center,
++                end: Alignment.bottomCenter,
++                colors: [Colors.transparent, Color(0xE6000000)],
++                stops: [0.0, 0.85],
++              ),
++            ),
++          ),
++          Positioned(
++            left: 16,
++            right: 16,
++            bottom: 12,
++            child: Column(
++              crossAxisAlignment: CrossAxisAlignment.start,
++              mainAxisSize: MainAxisSize.min,
++              children: [
++                Text(
++                  item.name,
++                  maxLines: 1,
++                  overflow: TextOverflow.ellipsis,
++                  style: const TextStyle(
++                    color: Colors.white,
++                    fontSize: 22,
++                    fontWeight: FontWeight.w900,
++                  ),
++                ),
++                if (overview.isNotEmpty) ...[
++                  const SizedBox(height: 4),
++                  Text(
++                    overview,
++                    maxLines: 2,
++                    overflow: TextOverflow.ellipsis,
++                    style: const TextStyle(
++                      color: Colors.white70,
++                      fontSize: 13,
++                      height: 1.3,
++                    ),
++                  ),
++                ],
++              ],
++            ),
++          ),
++        ],
++      ),
++    );
++  }
++}
+diff --git a/lib/ui/widgets/platform_page.dart b/lib/ui/widgets/platform_page.dart
+new file mode 100644
+index 0000000..2bf8999
+--- /dev/null
++++ b/lib/ui/widgets/platform_page.dart
+@@ -0,0 +1,337 @@
++import 'package:flutter/material.dart';
++
++import '../../data/models/aggregated_item.dart';
++import 'bounded_network_image.dart';
++import 'featured_carousel.dart';
 +import 'routed_rows.dart';
 +
-+/// La page d'une plateforme : affiches inclinées en fond, grand logo,
++/// La page d'une plateforme, ou des onglets Films et Séries : affiches inclinées en fond, grand logo,
 +/// compteur, puis les rangées.
 +class PlatformPage extends StatelessWidget {
-+  final String logoAsset;
++  /// Le logo de la plateforme ; sans lui, [title] est écrit en grand.
++  final String? logoAsset;
++  final String? title;
 +  final Color color;
 +  final List<RowSection> sections;
 +  final bool loading;
@@ -8028,9 +8688,14 @@ index 0000000..370858d
 +  final String seeAllLabel;
 +  final VoidCallback onSeeAll;
 +
++  /// Titres de la grande bannière (onglets Films et Séries).
++  final List<AggregatedItem> featured;
++  final String Function(AggregatedItem item)? featuredImageUrlFor;
++
 +  const PlatformPage({
 +    super.key,
-+    required this.logoAsset,
++    this.logoAsset,
++    this.title,
 +    required this.color,
 +    required this.sections,
 +    required this.loading,
@@ -8039,7 +8704,12 @@ index 0000000..370858d
 +    required this.onTap,
 +    required this.seeAllLabel,
 +    required this.onSeeAll,
++    this.featured = const [],
++    this.featuredImageUrlFor,
 +  });
++
++  /// Une page d'onglet n'a ni bouton de fermeture ni compteur.
++  bool get _isTab => logoAsset == null;
 +
 +  @override
 +  Widget build(BuildContext context) {
@@ -8066,9 +8736,33 @@ index 0000000..370858d
 +          ),
 +        ),
 +        child: ListView(
-+          padding: const EdgeInsets.only(bottom: 48),
++          padding: EdgeInsets.only(bottom: _isTab ? 140 : 48),
 +          children: [
-+            _header(context, unique.take(5).toList(), counts),
++            if (_isTab && featured.isNotEmpty) ...[
++              Padding(
++                padding: EdgeInsets.fromLTRB(
++                  20,
++                  MediaQuery.paddingOf(context).top + 12,
++                  20,
++                  12,
++                ),
++                child: Text(
++                  title ?? '',
++                  style: const TextStyle(
++                    color: Colors.white,
++                    fontSize: 34,
++                    fontWeight: FontWeight.w900,
++                  ),
++                ),
++              ),
++              FeaturedCarousel(
++                items: featured,
++                imageUrlFor: featuredImageUrlFor!,
++                onTap: onTap,
++              ),
++              const SizedBox(height: 14),
++            ] else
++              _header(context, unique.take(5).toList(), counts),
 +            Padding(
 +              padding: const EdgeInsets.fromLTRB(20, 4, 20, 0),
 +              child: FilledButton.icon(
@@ -8165,17 +8859,29 @@ index 0000000..370858d
 +                child: Column(
 +                  crossAxisAlignment: CrossAxisAlignment.start,
 +                  children: [
-+                    SizedBox(
-+                      width: 250,
-+                      height: 110,
-+                      child: Image.asset(
-+                        logoAsset,
-+                        fit: BoxFit.contain,
-+                        alignment: Alignment.bottomLeft,
++                    if (_isTab)
++                      Text(
++                        title ?? '',
++                        style: const TextStyle(
++                          color: Colors.white,
++                          fontSize: 52,
++                          fontWeight: FontWeight.w900,
++                          letterSpacing: -1.5,
++                        ),
++                      )
++                    else
++                      SizedBox(
++                        width: 250,
++                        height: 110,
++                        child: Image.asset(
++                          logoAsset!,
++                          fit: BoxFit.contain,
++                          alignment: Alignment.bottomLeft,
++                        ),
 +                      ),
-+                    ),
 +                    const SizedBox(height: 16),
-+                    Text(
++                    if (!_isTab)
++                      Text(
 +                      counts,
 +                      style: const TextStyle(
 +                        color: Colors.white70,
@@ -8185,7 +8891,8 @@ index 0000000..370858d
 +                  ],
 +                ),
 +              ),
-+              Positioned(
++              if (!_isTab)
++                Positioned(
 +                top: 14,
 +                right: 14,
 +                child: IconButton(
