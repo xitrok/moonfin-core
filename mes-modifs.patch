@@ -7423,14 +7423,15 @@ index 81d030d..9f9c4bb 100644
      _getIt<AutoDownloadService>().onEpisodeStopped(item.serverId);
    }
 diff --git a/lib/ui/screens/home/home_screen.dart b/lib/ui/screens/home/home_screen.dart
-index ce6dd2c..a5924dd 100644
+index ce6dd2c..998e771 100644
 --- a/lib/ui/screens/home/home_screen.dart
 +++ b/lib/ui/screens/home/home_screen.dart
-@@ -79,6 +79,11 @@ import '../../widgets/info_area.dart';
+@@ -79,6 +79,12 @@ import '../../widgets/info_area.dart';
  import '../../widgets/left_sidebar.dart';
  import '../../widgets/library_card_art.dart';
  import '../../widgets/library_row.dart';
 +import '../../widgets/top_ten_row.dart';
++import '../../widgets/featured_carousel.dart';
 +import '../../widgets/platform_row.dart';
 +import '../../widgets/platform_page.dart';
 +import '../../widgets/routed_rows.dart';
@@ -7438,7 +7439,7 @@ index ce6dd2c..a5924dd 100644
  import '../../widgets/media_bar.dart';
  import '../../widgets/mediabar/aya_media_bar.dart';
  import '../../widgets/mediabar/banner_media_bar.dart';
-@@ -1507,7 +1512,10 @@ class HomeRowListState extends State<HomeRowList>
+@@ -1507,7 +1513,10 @@ class HomeRowListState extends State<HomeRowList>
      final infoAreaHeight = InfoArea.fixedHeight(isMobile: PlatformDetection.useMobileUi, desktopScale: desktopScale);
      final infoBottomPadding = includeMediaBar ? 20.0 : 8.0;
  
@@ -7450,7 +7451,84 @@ index ce6dd2c..a5924dd 100644
      _computeRowPeek(rows, rowExtents, posterSize);
      // A peeking row already sits well below the info area, so it needs no band
      // reserved for it.
-@@ -5060,6 +5068,491 @@ class HomeRowListState extends State<HomeRowList>
+@@ -2770,7 +2779,60 @@ class HomeRowListState extends State<HomeRowList>
+     };
+   }
+ 
++  /// Téléphone tenu droit : la bannière est le carrousel d'affiches.
++  bool get _posterBar =>
++      PlatformDetection.useMobileUi &&
++      MediaQuery.orientationOf(context) == Orientation.portrait;
++
++  /// Affiche en 4/5, puis les points et le résumé.
++  double _posterBarHeight() =>
++      MediaQuery.sizeOf(context).width * 5 / 4 + 70;
++
++  Widget _buildPosterBar() {
++    final viewModel = widget.mediaBarViewModel!;
++    return SizedBox(
++      height: _posterBarHeight(),
++      child: ListenableBuilder(
++        listenable: viewModel,
++        builder: (context, _) {
++          final slides = {for (final s in viewModel.items) s.itemId: s};
++          if (slides.isEmpty) {
++            return viewModel.state is MediaBarLoading
++                ? const Center(child: CircularProgressIndicator())
++                : const SizedBox.shrink();
++          }
++          return FeaturedCarousel(
++            title: '',
++            items: [
++              for (final slide in slides.values.take(6))
++                AggregatedItem(
++                  id: slide.itemId,
++                  serverId: slide.serverId,
++                  rawData: {
++                    'Name': slide.title,
++                    'Overview': slide.overview,
++                  },
++                ),
++            ],
++            imageUrlFor: (item) {
++              final slide = slides[item.id]!;
++              if (slide.isExternal) {
++                return (slide.posterUrl ?? '').replaceFirst('/w500', '/w780');
++              }
++              return widget.viewModel
++                  .imageApiForServer(slide.serverId)
++                  .getPrimaryImageUrl(slide.itemId, maxWidth: 1200);
++            },
++            onTap: (item) =>
++                context.push(MediaBar.destinationFor(slides[item.id]!)),
++          );
++        },
++      ),
++    );
++  }
++
+   double _mediaBarHeight() {
++    if (_posterBar) return _posterBarHeight();
+     final size = MediaQuery.sizeOf(context);
+     final screenHeight = size.height;
+     final screenWidth = size.width;
+@@ -2809,6 +2871,7 @@ class HomeRowListState extends State<HomeRowList>
+   /// The bar's slot with no row peeking: its height, plus the top bar Banner
+   /// starts below or the room Aya keeps around its frame.
+   double _mediaBarSlot() {
++    if (_posterBar) return _posterBarHeight();
+     final height = _mediaBarHeight();
+     if (_isBannerMode()) return height + topBarInset(context, widget.prefs);
+     if (_isAyaMode()) {
+@@ -2850,6 +2913,7 @@ class HomeRowListState extends State<HomeRowList>
+         : prefs.get(UserPreferences.mediaBarRowPeek) &&
+               UserPreferences.mediaBarModeAllowsRowPeek(mode);
+     if (!peeks ||
++        _posterBar ||
+         expandedHomeRows(prefs) ||
+         !_isMediaBarIncluded() ||
+         rows.isEmpty) {
+@@ -5060,6 +5124,508 @@ class HomeRowListState extends State<HomeRowList>
      );
    }
  
@@ -7487,6 +7565,7 @@ index ce6dd2c..a5924dd 100644
 +  }
 +
 +  final _autoSections = <String, Future<List<RowSection>>>{};
++  Future<List<AggregatedItem>>? _featuredTrending;
 +  final _resumes = <String, (Object?, Future<List<AggregatedItem>>)>{};
 +
 +  Future<List<AggregatedItem>> _resumeItems(
@@ -7536,17 +7615,26 @@ index ce6dd2c..a5924dd 100644
 +    ];
 +  }
 +
-+  /// Six titres avec une image large, les nouveautés en premier.
-+  List<AggregatedItem> _featuredOf(List<RowSection> sections) {
++  /// Six affiches : les tendances de la semaine, puis les mieux notés (des
++  /// titres connus), puis le reste.
++  List<AggregatedItem> _featuredOf(
++    String type,
++    List<AggregatedItem> trending,
++    List<RowSection> sections,
++  ) {
++    if (sections.isEmpty) return const [];
 +    final picked = <String, AggregatedItem>{};
-+    for (final section in sections) {
-+      for (final item in section.items) {
-+        final backdrops = item.rawData['BackdropImageTags'];
-+        if (item.serverId != 'seerr' &&
-+            backdrops is List &&
-+            backdrops.isNotEmpty) {
-+          picked.putIfAbsent(item.id, () => item);
-+        }
++    for (final item in [
++      ...trending,
++      ...sections.last.items,
++      for (final section in sections) ...section.items,
++    ]) {
++      final images = item.rawData['ImageTags'];
++      if (item.type == type &&
++          item.serverId != 'seerr' &&
++          images is Map &&
++          images['Primary'] != null) {
++        picked.putIfAbsent(item.id, () => item);
 +      }
 +    }
 +    return picked.values.take(6).toList();
@@ -7567,7 +7655,9 @@ index ce6dd2c..a5924dd 100644
 +              source,
 +              section,
 +            ),
-+            builder: (context, auto) => PlatformPage(
++            builder: (context, auto) => FutureBuilder<List<AggregatedItem>>(
++              future: _featuredTrending ??= source.weeklyTrending(),
++              builder: (context, trending) => PlatformPage(
 +              title: title,
 +              color: films ? const Color(0xFF1E1233) : const Color(0xFF0B2A2C),
 +              loading: auto.connectionState != ConnectionState.done,
@@ -7581,10 +7671,15 @@ index ce6dd2c..a5924dd 100644
 +              onTap: _openSectionItem,
 +              seeAllLabel: 'Voir tout le catalogue',
 +              onSeeAll: () => _openSectionCatalog(section),
-+              featured: _featuredOf(auto.data ?? const []),
++              featured: _featuredOf(
++                section == 'films' ? 'Movie' : 'Series',
++                trending.data ?? const [],
++                auto.data ?? const [],
++              ),
 +              featuredImageUrlFor: (item) => widget.viewModel
 +                  .imageApiForServer(item.serverId)
-+                  .getBackdropImageUrl(item.id, maxWidth: 1280),
++                  .getPrimaryImageUrl(item.id, maxWidth: 1200),
++            ),
 +            ),
 +          ),
 +        );
@@ -7942,7 +8037,7 @@ index ce6dd2c..a5924dd 100644
    String _localizedRowTitle(HomeRow row, AppLocalizations l10n) {
      final merge = widget.prefs.effectiveMergeContinueWatchingNextUp;
      return localizeHomeRowTitle(
-@@ -5095,6 +5588,7 @@ class HomeRowListState extends State<HomeRowList>
+@@ -5095,6 +5661,7 @@ class HomeRowListState extends State<HomeRowList>
        } catch (_) {}
        final source = rowConfig['source'] as String? ?? 'imdb';
        final type = rowConfig['type'] as String? ?? 'user_list';
@@ -7950,7 +8045,7 @@ index ce6dd2c..a5924dd 100644
        final sourceLabel = switch (source) {
          'imdb' => 'IMDb',
          'tmdb' => 'TMDB',
-@@ -5198,6 +5692,23 @@ class HomeRowListState extends State<HomeRowList>
+@@ -5198,6 +5765,23 @@ class HomeRowListState extends State<HomeRowList>
  
    @override
    Widget build(BuildContext context) {
@@ -7974,7 +8069,15 @@ index ce6dd2c..a5924dd 100644
      final list = _buildRows(context);
      final topBar = widget.topBar;
      if (topBar == null) return list;
-@@ -5600,7 +6111,8 @@ class HomeRowListState extends State<HomeRowList>
+@@ -5485,6 +6069,7 @@ class HomeRowListState extends State<HomeRowList>
+                   ),
+                   itemBuilder: (context, index) {
+                     if (includeMediaBar && index == 0) {
++                      if (_posterBar) return _buildPosterBar();
+                       return ValueListenableBuilder<bool>(
+                         valueListenable: _mediaBarVisibleNotifier,
+                         builder: (context, mediaBarVisible, _) {
+@@ -5600,7 +6185,8 @@ class HomeRowListState extends State<HomeRowList>
                      if (reuseRows &&
                          kept != null &&
                          identical(kept.row, row) &&
@@ -7984,7 +8087,7 @@ index ce6dd2c..a5924dd 100644
                        return kept.widget;
                      }
                      final l10n = AppLocalizations.of(context);
-@@ -5642,6 +6154,38 @@ class HomeRowListState extends State<HomeRowList>
+@@ -5642,6 +6228,38 @@ class HomeRowListState extends State<HomeRowList>
                          posterSize: posterSize,
                          rowIndex: rowIndex,
                        );
@@ -8023,7 +8126,7 @@ index ce6dd2c..a5924dd 100644
                      } else {
                        rowChild = _buildMediaRow(
                          row: row,
-@@ -5657,18 +6201,36 @@ class HomeRowListState extends State<HomeRowList>
+@@ -5657,18 +6275,36 @@ class HomeRowListState extends State<HomeRowList>
                      }
  
                      final contentHeight = _rowContentHeight(row, posterSize, prefs);
@@ -8503,10 +8606,10 @@ index 12200f3..4726d20 100644
          if (tab == BottomNavTab.libraries) {
 diff --git a/lib/ui/widgets/featured_carousel.dart b/lib/ui/widgets/featured_carousel.dart
 new file mode 100644
-index 0000000..17b6895
+index 0000000..051aedf
 --- /dev/null
 +++ b/lib/ui/widgets/featured_carousel.dart
-@@ -0,0 +1,153 @@
+@@ -0,0 +1,164 @@
 +import 'dart:async';
 +
 +import 'package:flutter/material.dart';
@@ -8514,18 +8617,22 @@ index 0000000..17b6895
 +import '../../data/models/aggregated_item.dart';
 +import 'bounded_network_image.dart';
 +
-+/// Grande bannière qui défile : images larges au format 16/9, donc jamais
-+/// agrandies ni coupées.
++/// Grandes affiches qui défilent sur toute la largeur, très légèrement
++/// recadrées en haut et en bas pour prendre moins de place.
 +class FeaturedCarousel extends StatefulWidget {
 +  final List<AggregatedItem> items;
 +  final String Function(AggregatedItem item) imageUrlFor;
 +  final void Function(AggregatedItem item) onTap;
++
++  /// Titre de l'onglet, écrit par-dessus le haut de l'affiche.
++  final String title;
 +
 +  const FeaturedCarousel({
 +    super.key,
 +    required this.items,
 +    required this.imageUrlFor,
 +    required this.onTap,
++    required this.title,
 +  });
 +
 +  @override
@@ -8565,21 +8672,55 @@ index 0000000..17b6895
 +
 +  @override
 +  Widget build(BuildContext context) {
++    final current = widget.items[_page.clamp(0, widget.items.length - 1)];
++    final overview = (current.rawData['Overview'] as String? ?? '').trim();
 +    return Column(
 +      children: [
 +        AspectRatio(
-+          aspectRatio: 16 / 9,
-+          child: PageView.builder(
-+            controller: _controller,
-+            itemCount: widget.items.length,
-+            onPageChanged: (page) {
-+              setState(() => _page = page);
-+              _restartTimer();
-+            },
-+            itemBuilder: (_, index) => _slide(widget.items[index]),
++          aspectRatio: 4 / 5,
++          child: Stack(
++            fit: StackFit.expand,
++            children: [
++              PageView.builder(
++                controller: _controller,
++                itemCount: widget.items.length,
++                onPageChanged: (page) {
++                  setState(() => _page = page);
++                  _restartTimer();
++                },
++                itemBuilder: (_, index) => _slide(widget.items[index]),
++              ),
++              // Ombre en haut pour lire l'heure et le titre.
++              const IgnorePointer(
++                child: DecoratedBox(
++                  decoration: BoxDecoration(
++                    gradient: LinearGradient(
++                      begin: Alignment.topCenter,
++                      end: Alignment.center,
++                      colors: [Color(0xB3000000), Colors.transparent],
++                      stops: [0.0, 0.6],
++                    ),
++                  ),
++                ),
++              ),
++              Positioned(
++                left: 20,
++                top: MediaQuery.paddingOf(context).top + 8,
++                child: IgnorePointer(
++                  child: Text(
++                    widget.title,
++                    style: const TextStyle(
++                      color: Colors.white,
++                      fontSize: 34,
++                      fontWeight: FontWeight.w900,
++                    ),
++                  ),
++                ),
++              ),
++            ],
 +          ),
 +        ),
-+        const SizedBox(height: 10),
++        const SizedBox(height: 12),
 +        Row(
 +          mainAxisAlignment: MainAxisAlignment.center,
 +          children: [
@@ -8595,77 +8736,50 @@ index 0000000..17b6895
 +              ),
 +          ],
 +        ),
++        // Le résumé est sous l'affiche, pour ne pas la cacher.
++        // Hauteur fixe : la page ne saute pas d'une affiche à l'autre.
++        SizedBox(
++          height: 52,
++          child: Padding(
++            padding: const EdgeInsets.fromLTRB(20, 10, 20, 0),
++            child: Text(
++              overview,
++              maxLines: 2,
++              overflow: TextOverflow.ellipsis,
++              textAlign: TextAlign.center,
++              style: const TextStyle(
++                color: Colors.white70,
++                fontSize: 13,
++                height: 1.3,
++              ),
++            ),
++          ),
++        ),
 +      ],
 +    );
 +  }
 +
 +  Widget _slide(AggregatedItem item) {
-+    final overview = (item.rawData['Overview'] as String? ?? '').trim();
 +    return GestureDetector(
 +      onTap: () => widget.onTap(item),
-+      child: Stack(
-+        fit: StackFit.expand,
-+        children: [
-+          BoundedNetworkImage(
-+            imageUrl: widget.imageUrlFor(item),
-+            fit: BoxFit.cover,
-+            errorBuilder: (_, _, _) => const SizedBox.shrink(),
-+          ),
-+          const DecoratedBox(
-+            decoration: BoxDecoration(
-+              gradient: LinearGradient(
-+                begin: Alignment.center,
-+                end: Alignment.bottomCenter,
-+                colors: [Colors.transparent, Color(0xE6000000)],
-+                stops: [0.0, 0.85],
-+              ),
-+            ),
-+          ),
-+          Positioned(
-+            left: 16,
-+            right: 16,
-+            bottom: 12,
-+            child: Column(
-+              crossAxisAlignment: CrossAxisAlignment.start,
-+              mainAxisSize: MainAxisSize.min,
-+              children: [
-+                Text(
-+                  item.name,
-+                  maxLines: 1,
-+                  overflow: TextOverflow.ellipsis,
-+                  style: const TextStyle(
-+                    color: Colors.white,
-+                    fontSize: 22,
-+                    fontWeight: FontWeight.w900,
-+                  ),
-+                ),
-+                if (overview.isNotEmpty) ...[
-+                  const SizedBox(height: 4),
-+                  Text(
-+                    overview,
-+                    maxLines: 2,
-+                    overflow: TextOverflow.ellipsis,
-+                    style: const TextStyle(
-+                      color: Colors.white70,
-+                      fontSize: 13,
-+                      height: 1.3,
-+                    ),
-+                  ),
-+                ],
-+              ],
-+            ),
-+          ),
-+        ],
++      child: BoundedNetworkImage(
++        imageUrl: widget.imageUrlFor(item),
++        fit: BoxFit.cover,
++        // On coupe surtout en haut : le titre de l'affiche est souvent en bas.
++        alignment: const Alignment(0, 0.9),
++        errorBuilder: (_, _, _) => Center(
++          child: Text(item.name, style: const TextStyle(color: Colors.white)),
++        ),
 +      ),
 +    );
 +  }
 +}
 diff --git a/lib/ui/widgets/platform_page.dart b/lib/ui/widgets/platform_page.dart
 new file mode 100644
-index 0000000..2bf8999
+index 0000000..12655c5
 --- /dev/null
 +++ b/lib/ui/widgets/platform_page.dart
-@@ -0,0 +1,337 @@
+@@ -0,0 +1,322 @@
 +import 'package:flutter/material.dart';
 +
 +import '../../data/models/aggregated_item.dart';
@@ -8739,23 +8853,8 @@ index 0000000..2bf8999
 +          padding: EdgeInsets.only(bottom: _isTab ? 140 : 48),
 +          children: [
 +            if (_isTab && featured.isNotEmpty) ...[
-+              Padding(
-+                padding: EdgeInsets.fromLTRB(
-+                  20,
-+                  MediaQuery.paddingOf(context).top + 12,
-+                  20,
-+                  12,
-+                ),
-+                child: Text(
-+                  title ?? '',
-+                  style: const TextStyle(
-+                    color: Colors.white,
-+                    fontSize: 34,
-+                    fontWeight: FontWeight.w900,
-+                  ),
-+                ),
-+              ),
 +              FeaturedCarousel(
++                title: title ?? '',
 +                items: featured,
 +                imageUrlFor: featuredImageUrlFor!,
 +                onTap: onTap,
