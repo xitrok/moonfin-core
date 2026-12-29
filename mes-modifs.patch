@@ -7817,7 +7817,7 @@ index 2a15623..b61bcec 100644
      }
    }
 diff --git a/lib/ui/screens/home/home_screen.dart b/lib/ui/screens/home/home_screen.dart
-index ce6dd2c..8605416 100644
+index ce6dd2c..0147993 100644
 --- a/lib/ui/screens/home/home_screen.dart
 +++ b/lib/ui/screens/home/home_screen.dart
 @@ -30,6 +30,8 @@ import '../../../data/repositories/tmdb_repository.dart';
@@ -7853,23 +7853,48 @@ index ce6dd2c..8605416 100644
              child: QuickReturnWrapper(
                isAtStart: _isScrolledToTopNotifier,
                onReturn: () => _contentRowsKey.currentState?.returnToTop(),
-@@ -775,6 +787,15 @@ class HomeRowList extends StatefulWidget {
+@@ -775,6 +787,40 @@ class HomeRowList extends StatefulWidget {
    State<HomeRowList> createState() => HomeRowListState();
  }
  
-+/// Ce que montre la page d'une plateforme.
-+typedef _PlatformContent = ({
-+  List<AggregatedItem> popular,
-+  List<AggregatedItem> owned,
-+  List<AggregatedItem> trending,
-+  List<AggregatedItem> charted,
-+  List<AggregatedItem> fresh,
-+});
++/// Ce que montre la page d'une plateforme. Chaque liste s'affiche dès qu'elle
++/// arrive ; null veut dire « pas encore là ».
++class _PlatformContent extends ChangeNotifier {
++  List<AggregatedItem>? popular;
++  List<AggregatedItem>? owned;
++  List<AggregatedItem>? trending;
++  List<AggregatedItem>? charted;
++  List<AggregatedItem>? fresh;
++  final since = DateTime.now();
++  late final Future<List<AggregatedItem>> popularLoaded;
++
++  /// Quand tout est arrivé.
++  late final Future<void> loaded;
++  bool done = false;
++
++  Future<List<AggregatedItem>> keep(
++    Future<List<AggregatedItem>> load,
++    void Function(List<AggregatedItem> items) store,
++  ) async {
++    var items = const <AggregatedItem>[];
++    try {
++      items = await load;
++    } catch (_) {}
++    store(items);
++    notifyListeners();
++    return items;
++  }
++
++  void finish() {
++    done = true;
++    notifyListeners();
++  }
++}
 +
  class HomeRowListState extends State<HomeRowList>
      with WidgetsBindingObserver, WindowListener, RouteAware
      implements AudioOwnable {
-@@ -1412,6 +1433,16 @@ class HomeRowListState extends State<HomeRowList>
+@@ -1412,6 +1458,16 @@ class HomeRowListState extends State<HomeRowList>
        (_) => _updateIsScrolledToTop(),
      );
      widget.viewModel.addListener(_onViewModelChanged);
@@ -7886,7 +7911,7 @@ index ce6dd2c..8605416 100644
      final mediaBarState = widget.mediaBarViewModel?.state;
      widget.mediaBarViewModel?.addListener(_onMediaBarStateChanged);
      _lastMediaBarStateRuntime = mediaBarState?.runtimeType;
-@@ -1507,7 +1538,10 @@ class HomeRowListState extends State<HomeRowList>
+@@ -1507,7 +1563,10 @@ class HomeRowListState extends State<HomeRowList>
      final infoAreaHeight = InfoArea.fixedHeight(isMobile: PlatformDetection.useMobileUi, desktopScale: desktopScale);
      final infoBottomPadding = includeMediaBar ? 20.0 : 8.0;
  
@@ -7898,7 +7923,7 @@ index ce6dd2c..8605416 100644
      _computeRowPeek(rows, rowExtents, posterSize);
      // A peeking row already sits well below the info area, so it needs no band
      // reserved for it.
-@@ -1656,6 +1690,7 @@ class HomeRowListState extends State<HomeRowList>
+@@ -1656,6 +1715,7 @@ class HomeRowListState extends State<HomeRowList>
      _mediaBarFocusNode.dispose();
      _returnHoldFocusNode.dispose();
      _activeFocusedRowNotifier.removeListener(_updateOffsets);
@@ -7906,7 +7931,7 @@ index ce6dd2c..8605416 100644
      widget.viewModel.removeListener(_onViewModelChanged);
      widget.mediaBarViewModel?.removeListener(_onMediaBarStateChanged);
      _mainPlaybackSub?.cancel();
-@@ -2337,16 +2372,27 @@ class HomeRowListState extends State<HomeRowList>
+@@ -2337,16 +2397,27 @@ class HomeRowListState extends State<HomeRowList>
      } catch (_) {}
      if (kIsWeb) return null;
  
@@ -7940,7 +7965,7 @@ index ce6dd2c..8605416 100644
      }
      return null;
    }
-@@ -2770,7 +2816,74 @@ class HomeRowListState extends State<HomeRowList>
+@@ -2770,7 +2841,74 @@ class HomeRowListState extends State<HomeRowList>
      };
    }
  
@@ -8015,7 +8040,7 @@ index ce6dd2c..8605416 100644
      final size = MediaQuery.sizeOf(context);
      final screenHeight = size.height;
      final screenWidth = size.width;
-@@ -2809,6 +2922,7 @@ class HomeRowListState extends State<HomeRowList>
+@@ -2809,6 +2947,7 @@ class HomeRowListState extends State<HomeRowList>
    /// The bar's slot with no row peeking: its height, plus the top bar Banner
    /// starts below or the room Aya keeps around its frame.
    double _mediaBarSlot() {
@@ -8023,7 +8048,7 @@ index ce6dd2c..8605416 100644
      final height = _mediaBarHeight();
      if (_isBannerMode()) return height + topBarInset(context, widget.prefs);
      if (_isAyaMode()) {
-@@ -2850,6 +2964,7 @@ class HomeRowListState extends State<HomeRowList>
+@@ -2850,6 +2989,7 @@ class HomeRowListState extends State<HomeRowList>
          : prefs.get(UserPreferences.mediaBarRowPeek) &&
                UserPreferences.mediaBarModeAllowsRowPeek(mode);
      if (!peeks ||
@@ -8031,7 +8056,15 @@ index ce6dd2c..8605416 100644
          expandedHomeRows(prefs) ||
          !_isMediaBarIncluded() ||
          rows.isEmpty) {
-@@ -3833,7 +3948,7 @@ class HomeRowListState extends State<HomeRowList>
+@@ -3326,6 +3466,7 @@ class HomeRowListState extends State<HomeRowList>
+     final rowIndex = widget.viewModel.rows.indexWhere((r) => r.id == rowId);
+     if (rowIndex < 0) return false;
+     if (!widget.viewModel.rows[rowIndex].hasMore) return false;
++    if (_isCut(widget.viewModel.rows[rowIndex])) return false;
+     final remaining = controller.position.maxScrollExtent - controller.offset;
+     if (remaining > _loadMoreTriggerDistance) return false;
+     widget.viewModel.loadMoreForRow(rowIndex);
+@@ -3833,7 +3974,7 @@ class HomeRowListState extends State<HomeRowList>
    /// handler will ever run, so re-assert it on TV. Bails whenever anything
    /// real still has focus so it never steals.
    void ensureFocusAfterReturnRefresh({bool retireAnchor = true}) {
@@ -8040,7 +8073,7 @@ index ce6dd2c..8605416 100644
      WidgetsBinding.instance.addPostFrameCallback((_) {
        if (!mounted || !_mayRestoreHomeFocus()) return;
        if (TopToolbar.isFocusedNotifier.value ||
-@@ -4552,6 +4667,8 @@ class HomeRowListState extends State<HomeRowList>
+@@ -4552,6 +4693,8 @@ class HomeRowListState extends State<HomeRowList>
      // Let the focused top navbar handle its own d-pad keys.
      if (TopToolbar.isFocusedNotifier.value) return false;
  
@@ -8049,7 +8082,7 @@ index ce6dd2c..8605416 100644
      if (_homeContentHasRealFocus()) return false;
      if (event.logicalKey.isBackKey) return false;
  
-@@ -5060,6 +5177,628 @@ class HomeRowListState extends State<HomeRowList>
+@@ -5060,6 +5203,689 @@ class HomeRowListState extends State<HomeRowList>
      );
    }
  
@@ -8092,20 +8125,40 @@ index ce6dd2c..8605416 100644
 +    RowSection section, {
 +    required Color color,
 +    required void Function(BuildContext grid, AggregatedItem item) open,
++    String? rowId,
++    Future<List<AggregatedItem>?> Function(int page)? next,
 +  }) {
-+    final id = source.rowHolding(section.items)?.id;
++    final id = rowId ?? source.rowHolding(section.items)?.id;
++    final feed = id == null && next != null
++        ? RowFeed(section.items, next)
++        : null;
++    // Une rangée de l'accueil n'avance que de 15 titres : on enchaîne.
++    var filling = false;
++    Future<void> fill() async {
++      if (id == null || filling) return;
++      filling = true;
++      for (var i = 0; i < 4; i++) {
++        final before = source.rowById(id)?.items.length;
++        await source.loadMoreOf(id);
++        if (source.rowById(id)?.items.length == before) break;
++      }
++      filling = false;
++    }
++
++    // La suite part tout de suite, sans attendre l'ouverture de la page.
++    if (feed != null) unawaited(feed.more());
 +    tvFocused.value = null;
 +    Navigator.of(from).push(
 +      MaterialPageRoute<void>(
 +        builder: (gridContext) => RowGridPage(
 +          title: section.title,
 +          color: color,
-+          source: source,
++          source: feed ?? source,
 +          items: () =>
-+              (id == null ? null : source.rowById(id)?.items) ?? section.items,
-+          loadMore: () {
-+            if (id != null) unawaited(source.loadMoreOf(id));
-+          },
++              feed?.items ??
++              (id == null ? null : source.rowById(id)?.items) ??
++              section.items,
++          loadMore: () => unawaited(feed?.more() ?? fill()),
 +          imageUrlFor: _sectionImageUrl,
 +          onTap: (item) => open(gridContext, item),
 +        ),
@@ -8120,13 +8173,21 @@ index ce6dd2c..8605416 100644
 +    });
 +  }
 +
++  /// Le tri du serveur qui continue chaque rangée automatique.
++  static const _autoRowSorts = {
++    'Nouveautés': 'PremiereDate',
++    'Derniers ajouts': 'DateCreated',
++    'Nouveaux épisodes': 'DateLastContentAdded',
++    'Les mieux notés': 'CommunityRating',
++  };
++
 +  final _autoSections = <String, Future<List<RowSection>>>{};
-+  final _platformContents = <String, (DateTime, Future<_PlatformContent>)>{};
++  final _platformContents = <String, _PlatformContent>{};
 +  Timer? _warmUp;
 +
 +  /// Prépare Films et Séries une fois l'accueil affiché.
 +  void _warmUpSections(HomeViewModel source) {
-+    _warmUp = Timer(const Duration(seconds: 6), () async {
++    _warmUp = Timer(const Duration(seconds: 3), () async {
 +      for (final section in const ['films', 'series']) {
 +        if (!mounted) return;
 +        await (_autoSections[section] ??= _loadAutoSections(source, section));
@@ -8135,9 +8196,7 @@ index ce6dd2c..8605416 100644
 +      if (PlatformDetection.isTV) return;
 +      for (final platform in platformCards) {
 +        if (!mounted) return;
-+        try {
-+          await _platformContent(source, source.rows, platform.match);
-+        } catch (_) {}
++        await _platformContent(source, source.rows, platform.match).loaded;
 +      }
 +    });
 +  }
@@ -8182,13 +8241,6 @@ index ce6dd2c..8605416 100644
 +          : ('Nouveaux épisodes', 'DateLastContentAdded'),
 +      ('Les mieux notés', 'CommunityRating'),
 +    ];
-+    final animation = source.sortedItems(
-+      type,
-+      'PremiereDate',
-+      genres: const ['Animation', 'Anime'],
-+      limit: 300,
-+      fields: 'ProductionYear',
-+    );
 +    // Demandé en même temps que le reste, pas après.
 +    final charts = Future.wait([
 +      source.discoverItems(type, newest: true),
@@ -8206,11 +8258,6 @@ index ce6dd2c..8605416 100644
 +    return [
 +      for (var i = 0; i < rows.length; i++)
 +        (title: rows[i].$1, items: items[i]),
-+      // Toujours en dernier.
-+      (
-+        title: films ? "Films d'animation" : 'Dessins animés',
-+        items: await animation,
-+      ),
 +    ];
 +  }
 +
@@ -8248,6 +8295,10 @@ index ce6dd2c..8605416 100644
 +      builder: (context, _) {
 +        final rows = source.rowsFor(section);
 +        _loadRouted(source, rows);
++        // Tes rangées « Films d'animation » et « Dessins animés » passent tout
++        // en bas, après les rangées automatiques.
++        final cartoon = RegExp(r'dessins? anim|animation', caseSensitive: false);
++        bool isCartoon(HomeRow row) => cartoon.hasMatch(row.title);
 +        return FutureBuilder<List<AggregatedItem>>(
 +          future: _resumeItems(source, section),
 +          builder: (context, resume) => FutureBuilder<List<RowSection>>(
@@ -8264,8 +8315,12 @@ index ce6dd2c..8605416 100644
 +              emptyText: 'Aucun titre pour le moment.',
 +              sections: [
 +                (title: 'Reprendre', items: resume.data ?? const []),
-+                ..._sectionsOf(rows),
++                ..._sectionsOf([
++                  for (final row in rows)
++                    if (!isCartoon(row)) row,
++                ]),
 +                ...?auto.data,
++                ..._sectionsOf(rows.where(isCartoon).toList()),
 +              ],
 +              imageUrlFor: _sectionImageUrl,
 +              onTap: _openSectionItem,
@@ -8279,6 +8334,13 @@ index ce6dd2c..8605416 100644
 +                    ? const Color(0xFF1E1233)
 +                    : const Color(0xFF0B2A2C),
 +                open: (_, item) => _openSectionItem(item),
++                next: _autoRowSorts[row.title] == null
++                    ? null
++                    : (page) => source.sortedPage(
++                        films ? 'Movie' : 'Series',
++                        _autoRowSorts[row.title]!,
++                        page,
++                      ),
 +              ),
 +              featured: _featuredOf(
 +                section == 'films' ? 'Movie' : 'Series',
@@ -8302,7 +8364,7 @@ index ce6dd2c..8605416 100644
 +  }
 +
 +  /// Ce que montre la page de [match], gardé 10 minutes.
-+  Future<_PlatformContent> _platformContent(
++  _PlatformContent _platformContent(
 +    HomeViewModel source,
 +    List<HomeRow> rows,
 +    String match,
@@ -8324,42 +8386,50 @@ index ce6dd2c..8605416 100644
 +
 +    // Une page déjà ouverte il y a moins de 10 minutes revient tout de suite.
 +    final kept = _platformContents[match];
-+    final recent =
-+        kept != null &&
-+        DateTime.now().difference(kept.$1) < const Duration(minutes: 10);
-+    if (recent) return kept.$2;
-+    final chartItems = popular();
-+    Future<_PlatformContent> content() async {
-+      final trending = source.weeklyTrending();
-+      final charted = source.justWatchItems(match);
-+      final fresh = Future.wait([
++    if (kept != null &&
++        DateTime.now().difference(kept.since) < const Duration(minutes: 10)) {
++      return kept;
++    }
++    Future<List<AggregatedItem>> owned() async {
++      final libraries = await _platformLibraries(match);
++      final lists = await Future.wait([
++        for (final library in libraries) source.libraryItems(library.id),
++      ]);
++      return [for (final list in lists) ...list];
++    }
++
++    Future<List<AggregatedItem>> fresh() async {
++      final lists = await Future.wait([
 +        source.discoverItems('Series', newest: true, platform: match),
 +        source.discoverItems('Movie', newest: true, platform: match),
 +      ]);
-+      final libraries = await _platformLibraries(match);
-+      final owned = await Future.wait([
-+        for (final library in libraries) source.libraryItems(library.id),
-+      ]);
-+      return (
-+        popular: await chartItems,
-+        owned: [for (final list in owned) ...list],
-+        trending: await trending,
-+        charted: await charted,
-+        fresh: [for (final list in await fresh) ...list],
-+      );
++      return [for (final list in lists) ...list];
 +    }
 +
-+    final future = content();
-+    _platformContents[match] = (DateTime.now(), future);
-+    // Une page vide ou en erreur n'est pas gardée.
-+    unawaited(
-+      future.then<void>((c) {
-+        if (c.popular.isEmpty && c.owned.isEmpty && c.charted.isEmpty) {
-+          _platformContents.remove(match);
-+        }
-+      }, onError: (Object _) => _platformContents.remove(match)),
++    final content = _PlatformContent();
++    _platformContents[match] = content;
++    content.popularLoaded = content.keep(
++      popular(),
++      (items) => content.popular = items,
 +    );
-+    return future;
++    content.loaded = Future.wait([
++      content.popularLoaded,
++      content.keep(
++        source.justWatchItems(match),
++        (items) => content.charted = items,
++      ),
++      content.keep(fresh(), (items) => content.fresh = items),
++      content.keep(owned(), (items) => content.owned = items),
++      content.keep(
++        source.weeklyTrending(),
++        (items) => content.trending = items,
++      ),
++    ]).then((lists) {
++      content.finish();
++      // Une page vide n'est pas gardée : le serveur a pu être coupé.
++      if (lists.every((list) => list.isEmpty)) _platformContents.remove(match);
++    });
++    return content;
 +  }
 +
 +  /// Tes rangées « Netflix/… » ; sans elles, les titres populaires.
@@ -8378,8 +8448,8 @@ index ce6dd2c..8605416 100644
 +      'canal': Color(0xFF17161B),
 +      'prime': Color(0xFF0B2238),
 +    };
-+    final future = _platformContent(source, rows, match);
-+    final chartItems = future.then((content) => content.popular);
++    final content = _platformContent(source, rows, match);
++    final chartItems = content.popularLoaded;
 +    _finishSharedPreview(releaseResources: true);
 +    showModalBottomSheet<void>(
 +      context: context,
@@ -8402,19 +8472,16 @@ index ce6dd2c..8605416 100644
 +        return FractionallySizedBox(
 +          heightFactor: 1,
 +          child: ListenableBuilder(
-+            listenable: source,
++            listenable: Listenable.merge([source, content]),
 +            builder: (context, _) {
 +              final mine = source.rowsFor(match);
 +              if (mine.isNotEmpty) _loadRouted(source, mine);
-+              return FutureBuilder<
-+                _PlatformContent
-+              >(
-+                future: future,
-+                builder: (context, snapshot) {
++              return Builder(
++                builder: (context) {
 +                  final all =
-+                      snapshot.data?.popular ?? const <AggregatedItem>[];
++                      content.popular ?? const <AggregatedItem>[];
 +                  final owned =
-+                      snapshot.data?.owned ?? const <AggregatedItem>[];
++                      content.owned ?? const <AggregatedItem>[];
 +                  // La bibliothèque de la plateforme quand elle existe, sinon
 +                  // les titres populaires.
 +                  List<AggregatedItem> ofType(String type) => [
@@ -8426,7 +8493,7 @@ index ce6dd2c..8605416 100644
 +                  // sorties récentes. Les vieux titres hors tendances sont
 +                  // écartés.
 +                  final trending =
-+                      snapshot.data?.trending ?? const <AggregatedItem>[];
++                      content.trending ?? const <AggregatedItem>[];
 +                  List<AggregatedItem> topTen(String type) {
 +                    double rating(AggregatedItem item) =>
 +                        (item.rawData['CommunityRating'] as num?)
@@ -8457,7 +8524,7 @@ index ce6dd2c..8605416 100644
 +                  // JustWatch d'abord ; le Top 10 calculé ci-dessus ne sert
 +                  // que si JustWatch ne répond pas.
 +                  final charted =
-+                      snapshot.data?.charted ?? const <AggregatedItem>[];
++                      content.charted ?? const <AggregatedItem>[];
 +                  ({String title, List<AggregatedItem> items}) topSection(
 +                    String type,
 +                    String label,
@@ -8475,7 +8542,7 @@ index ce6dd2c..8605416 100644
 +                  }
 +
 +                  final fresh =
-+                      snapshot.data?.fresh ?? const <AggregatedItem>[];
++                      content.fresh ?? const <AggregatedItem>[];
 +                  List<AggregatedItem> newOf(String type) => [
 +                    for (final item in fresh)
 +                      if (item.type == type) item,
@@ -8489,12 +8556,14 @@ index ce6dd2c..8605416 100644
 +                    trailerFor: findTrailerId,
 +                    logoAsset: logo,
 +                    color: colors[match]!,
-+                    loading:
-+                        snapshot.connectionState != ConnectionState.done,
++                    loading: !content.done,
 +                    emptyText: 'Nomme une rangée « $name/… » pour la voir ici.',
 +                    sections: [
 +                      if (mine.isNotEmpty) ..._sectionsOf(mine),
-+                      if (!hasOwnTopTen) ...[
++                      // Le vrai Top 10 d'abord ; celui de secours seulement
++                      // quand on sait qu'il n'y en a pas d'autre.
++                      if (!hasOwnTopTen &&
++                          (content.done || charted.isNotEmpty)) ...[
 +                        topSection('Series', 'séries'),
 +                        topSection('Movie', 'films'),
 +                      ],
@@ -8515,6 +8584,10 @@ index ce6dd2c..8605416 100644
 +                      open: (grid, item) {
 +                        Navigator.of(grid).pop();
 +                        open(item);
++                      },
++                      next: (page) async {
++                        if (page > 0) return const [];
++                        return _platformRest(source, match, row.title, content);
 +                      },
 +                    ),
 +                    seeAllLabel: 'Voir tout le catalogue',
@@ -8614,6 +8687,34 @@ index ce6dd2c..8605416 100644
 +    ];
 +  }
 +
++  static const _platformStudios = {
++    'netflix': ['Netflix'],
++    'apple': ['Apple TV+', 'Apple TV'],
++    'disney': ['Disney+'],
++    'canal': ['Canal+'],
++    'prime': ['Prime Video', 'Amazon Prime Video', 'Amazon'],
++  };
++
++  /// Le reste des titres de la plateforme pour « Tout voir », les plus récents
++  /// d'abord.
++  Future<List<AggregatedItem>> _platformRest(
++    HomeViewModel source,
++    String match,
++    String title,
++    _PlatformContent content,
++  ) async {
++    final type = title.toLowerCase().contains('film') ? 'Movie' : 'Series';
++    var all = content.owned ?? const <AggregatedItem>[];
++    if (all.isEmpty) all = await source.studioItems(_platformStudios[match]!);
++    String date(AggregatedItem item) =>
++        item.rawData['PremiereDate']?.toString() ??
++        '${item.rawData['ProductionYear'] ?? ''}';
++    return [
++      for (final item in all)
++        if (item.type == type) item,
++    ]..sort((a, b) => date(b).compareTo(date(a)));
++  }
++
 +  /// Ouvre la bibliothèque de la plateforme (au choix s'il y en a plusieurs),
 +  /// sinon une grille de tous ses titres.
 +  Future<void> _openCatalog(
@@ -8636,15 +8737,8 @@ index ce6dd2c..8605416 100644
 +      return;
 +    }
 +
-+    const studios = {
-+      'netflix': ['Netflix'],
-+      'apple': ['Apple TV+', 'Apple TV'],
-+      'disney': ['Disney+'],
-+      'canal': ['Canal+'],
-+      'prime': ['Prime Video', 'Amazon Prime Video', 'Amazon'],
-+    };
 +    Future<List<AggregatedItem>> everything() async {
-+      final found = await source.studioItems(studios[match]!);
++      final found = await source.studioItems(_platformStudios[match]!);
 +      final chart = await popular;
 +      final unique = <String, AggregatedItem>{
 +        for (final item in found) item.id: item,
@@ -8678,7 +8772,7 @@ index ce6dd2c..8605416 100644
    String _localizedRowTitle(HomeRow row, AppLocalizations l10n) {
      final merge = widget.prefs.effectiveMergeContinueWatchingNextUp;
      return localizeHomeRowTitle(
-@@ -5095,6 +5834,7 @@ class HomeRowListState extends State<HomeRowList>
+@@ -5095,6 +5921,7 @@ class HomeRowListState extends State<HomeRowList>
        } catch (_) {}
        final source = rowConfig['source'] as String? ?? 'imdb';
        final type = rowConfig['type'] as String? ?? 'user_list';
@@ -8686,7 +8780,7 @@ index ce6dd2c..8605416 100644
        final sourceLabel = switch (source) {
          'imdb' => 'IMDb',
          'tmdb' => 'TMDB',
-@@ -5196,8 +5936,148 @@ class HomeRowListState extends State<HomeRowList>
+@@ -5196,8 +6023,148 @@ class HomeRowListState extends State<HomeRowList>
      );
    }
  
@@ -8835,7 +8929,7 @@ index ce6dd2c..8605416 100644
      final list = _buildRows(context);
      final topBar = widget.topBar;
      if (topBar == null) return list;
-@@ -5485,6 +6365,7 @@ class HomeRowListState extends State<HomeRowList>
+@@ -5485,6 +6452,7 @@ class HomeRowListState extends State<HomeRowList>
                    ),
                    itemBuilder: (context, index) {
                      if (includeMediaBar && index == 0) {
@@ -8843,7 +8937,7 @@ index ce6dd2c..8605416 100644
                        return ValueListenableBuilder<bool>(
                          valueListenable: _mediaBarVisibleNotifier,
                          builder: (context, mediaBarVisible, _) {
-@@ -5600,7 +6481,8 @@ class HomeRowListState extends State<HomeRowList>
+@@ -5600,7 +6568,8 @@ class HomeRowListState extends State<HomeRowList>
                      if (reuseRows &&
                          kept != null &&
                          identical(kept.row, row) &&
@@ -8853,7 +8947,7 @@ index ce6dd2c..8605416 100644
                        return kept.widget;
                      }
                      final l10n = AppLocalizations.of(context);
-@@ -5642,6 +6524,38 @@ class HomeRowListState extends State<HomeRowList>
+@@ -5642,6 +6611,38 @@ class HomeRowListState extends State<HomeRowList>
                          posterSize: posterSize,
                          rowIndex: rowIndex,
                        );
@@ -8892,7 +8986,7 @@ index ce6dd2c..8605416 100644
                      } else {
                        rowChild = _buildMediaRow(
                          row: row,
-@@ -5657,18 +6571,36 @@ class HomeRowListState extends State<HomeRowList>
+@@ -5657,18 +6658,36 @@ class HomeRowListState extends State<HomeRowList>
                      }
  
                      final contentHeight = _rowContentHeight(row, posterSize, prefs);
@@ -8931,7 +9025,19 @@ index ce6dd2c..8605416 100644
                      final shownRowChild = rowsFadeForTrailer
                          ? ListenableBuilder(
                              listenable:
-@@ -6481,7 +7413,8 @@ class HomeRowListState extends State<HomeRowList>
+@@ -6413,7 +7432,10 @@ class HomeRowListState extends State<HomeRowList>
+         ? (_rowGlide(rowIndex)..growth = v2FocusedWidth - v2PortraitWidth)
+         : null;
+ 
+-    final rowItems = _showsSeeAll(row, prefs)
++    final cut = _isCut(row);
++    final rowItems = cut
++        ? [...row.items.take(rowPosterLimit), _seeAllItem]
++        : _showsSeeAll(row, prefs)
+         ? [...row.items, _seeAllItem]
+         : row.items;
+ 
+@@ -6481,12 +7503,13 @@ class HomeRowListState extends State<HomeRowList>
              item,
              widget.prefs.resolveMediaPreviewMode(),
            );
@@ -8941,7 +9047,13 @@ index ce6dd2c..8605416 100644
              _schedulePreview(item, delay: _previewStartDelay, rowIndex: rowIndex);
            } else {
              _finishSharedPreview();
-@@ -6854,7 +7787,8 @@ class HomeRowListState extends State<HomeRowList>
+           }
+-          if (index >= row.items.length - 8) {
++          if (!cut && index >= row.items.length - 8) {
+             widget.viewModel.loadMoreForRow(rowIndex);
+           }
+         },
+@@ -6854,7 +7877,8 @@ class HomeRowListState extends State<HomeRowList>
                            _primeV2FocusedRatings(item);
                          }
                        }
@@ -8951,8 +9063,54 @@ index ce6dd2c..8605416 100644
                          _schedulePreview(item, delay: _previewStartDelay, rowIndex: rowIndex);
                        } else {
                          _finishSharedPreview();
+@@ -6935,7 +7959,9 @@ class HomeRowListState extends State<HomeRowList>
+                                 detailsWidth: modernDetailsWidth(
+                                   controller: rowController,
+                                   index: idx,
+-                                  itemCount: row.items.length,
++                                  itemCount: cut
++                                      ? rowPosterLimit
++                                      : row.items.length,
+                                   itemExtent: firstCardWidth,
+                                   itemSpacing: itemSpacing,
+                                   // A gliding card is still growing here, so
+@@ -7372,7 +8398,34 @@ class HomeRowListState extends State<HomeRowList>
+       _showsCalendarSeeAll(row, prefs) ||
+       (row.items.isNotEmpty && homeRowSeeAllTarget(row) != null);
+ 
++  /// Une rangée de l'accueil coupée à 20 affiches, avec « Voir tout » au bout.
++  /// Les bibliothèques, genres, studios et la musique restent entiers.
++  bool _isCut(HomeRow row) =>
++      widget.viewModel is HomeViewModel &&
++      !row.isAudio &&
++      !_calendarRowIds.contains(row.id) &&
++      row.rowType != HomeRowType.libraryTiles &&
++      row.rowType != HomeRowType.genres &&
++      row.rowType != HomeRowType.studios &&
++      (row.items.length > rowPosterLimit ||
++          (row.items.length == rowPosterLimit && row.hasMore));
++
+   Future<void> _openSeeAll(HomeRow row) async {
++    final source = widget.viewModel;
++    if (_isCut(row) && source is HomeViewModel) {
++      _openRowGrid(
++        context,
++        source,
++        (
++          title: _localizedRowTitle(row, AppLocalizations.of(context)),
++          items: row.items,
++        ),
++        rowId: row.id,
++        color: const Color(0xFF070708),
++        open: (_, item) => _openSectionItem(item),
++      );
++      return;
++    }
+     final route = await _seeAllRoute(row);
+     if (route != null && mounted) context.push(route);
+   }
 diff --git a/lib/ui/screens/home/home_view_model.dart b/lib/ui/screens/home/home_view_model.dart
-index a50f66e..54fa7c3 100644
+index a50f66e..169b6da 100644
 --- a/lib/ui/screens/home/home_view_model.dart
 +++ b/lib/ui/screens/home/home_view_model.dart
 @@ -1,4 +1,7 @@
@@ -9085,7 +9243,7 @@ index a50f66e..54fa7c3 100644
      final index = _rows.indexWhere((r) => r.id == row.id);
      if (index < 0) return;
      _rows = List.of(_rows);
-@@ -2749,6 +2781,212 @@ class HomeViewModel extends ChangeNotifier implements HomeRowSource {
+@@ -2749,6 +2781,245 @@ class HomeViewModel extends ChangeNotifier implements HomeRowSource {
      notifyListeners();
    }
  
@@ -9191,7 +9349,7 @@ index a50f66e..54fa7c3 100644
 +          .getResumeItems(
 +            includeItemTypes: [type],
 +            mediaTypes: 'Video',
-+            limit: 30,
++            limit: 100,
 +          );
 +      return _filterResume([
 +        for (final raw in (response['Items'] as List? ?? const []))
@@ -9243,6 +9401,39 @@ index a50f66e..54fa7c3 100644
 +      ];
 +    } catch (_) {
 +      return const [];
++    }
++  }
++
++  /// La page [page] (100 titres) de tout le serveur, triée par [sortBy]. Null
++  /// si le serveur n'a pas répondu.
++  Future<List<AggregatedItem>?> sortedPage(
++    String type,
++    String sortBy,
++    int page,
++  ) async {
++    try {
++      final response = await GetIt.instance<MediaServerClient>().itemsApi
++          .getItems(
++            includeItemTypes: [type],
++            recursive: true,
++            sortBy: sortBy,
++            sortOrder: 'Descending',
++            startIndex: page * 100,
++            limit: 100,
++            fields: 'ProductionYear',
++            enableTotalRecordCount: false,
++          );
++      return [
++        for (final raw in (response['Items'] as List? ?? const []))
++          if (raw is Map)
++            AggregatedItem(
++              id: raw['Id'].toString(),
++              serverId: _serverId,
++              rawData: raw.cast<String, dynamic>(),
++            ),
++      ];
++    } catch (_) {
++      return null;
 +    }
 +  }
 +
@@ -10058,10 +10249,10 @@ index 97b83c1..657d59d 100644
    if (isMediaType) {
 diff --git a/lib/ui/widgets/platform_page.dart b/lib/ui/widgets/platform_page.dart
 new file mode 100644
-index 0000000..3abe998
+index 0000000..745f6d8
 --- /dev/null
 +++ b/lib/ui/widgets/platform_page.dart
-@@ -0,0 +1,472 @@
+@@ -0,0 +1,522 @@
 +import 'package:flutter/material.dart';
 +
 +import '../../data/models/aggregated_item.dart';
@@ -10454,6 +10645,52 @@ index 0000000..3abe998
 +  }
 +}
 +
++/// Une rangée automatique qui continue avec le reste du serveur.
++class RowFeed extends ChangeNotifier {
++  /// [_next] donne la page demandée : vide à la fin, null si le serveur n'a
++  /// pas répondu.
++  RowFeed(List<AggregatedItem> first, this._next) {
++    _add(first);
++  }
++
++  final Future<List<AggregatedItem>?> Function(int page) _next;
++  final _items = <String, AggregatedItem>{};
++  List<AggregatedItem> items = const [];
++  int _page = 0;
++  bool _busy = false;
++  bool _done = false;
++
++  bool _add(List<AggregatedItem> more) {
++    final before = _items.length;
++    for (final item in more) {
++      _items.putIfAbsent(item.id, () => item);
++    }
++    if (_items.length == before) return false;
++    items = _items.values.toList();
++    return true;
++  }
++
++  Future<void> more() async {
++    if (_busy || _done) return;
++    _busy = true;
++    try {
++      // Une page qui n'apporte que du déjà vu mène à la suivante.
++      while (!_done) {
++        final page = await _next(_page);
++        if (page == null) return;
++        _page++;
++        if (page.isEmpty) _done = true;
++        if (_add(page)) {
++          notifyListeners();
++          return;
++        }
++      }
++    } finally {
++      _busy = false;
++    }
++  }
++}
++
 +/// Une rangée en entier, sur une grille qui se remplit en descendant.
 +class RowGridPage extends StatelessWidget {
 +  final String title;
@@ -10493,6 +10730,8 @@ index 0000000..3abe998
 +        builder: (context, _) {
 +          final all = items();
 +          return GridView.builder(
++            // Les affiches suivantes sont prêtes avant d'arriver à l'écran.
++            cacheExtent: 800,
 +            padding: const EdgeInsets.fromLTRB(16, 12, 16, 48),
 +            gridDelegate: const SliverGridDelegateWithMaxCrossAxisExtent(
 +              maxCrossAxisExtent: 140,
@@ -10502,7 +10741,9 @@ index 0000000..3abe998
 +            ),
 +            itemCount: all.length,
 +            itemBuilder: (_, index) {
-+              if (index == all.length - 1) {
++              // La suite est demandée bien avant d'arriver au bout.
++              if (index == all.length - 1 ||
++                  (index % 10 == 0 && index >= all.length - 40)) {
 +                WidgetsBinding.instance.addPostFrameCallback((_) => loadMore());
 +              }
 +              final item = all[index];
@@ -10756,10 +10997,10 @@ index 0000000..30fafc5
 +}
 diff --git a/lib/ui/widgets/routed_rows.dart b/lib/ui/widgets/routed_rows.dart
 new file mode 100644
-index 0000000..8f82a9d
+index 0000000..dcecb4e
 --- /dev/null
 +++ b/lib/ui/widgets/routed_rows.dart
-@@ -0,0 +1,159 @@
+@@ -0,0 +1,165 @@
 +import 'package:flutter/material.dart';
 +
 +import '../../data/models/aggregated_item.dart';
@@ -10769,6 +11010,9 @@ index 0000000..8f82a9d
 +import 'tv_ui.dart';
 +
 +typedef RowSection = ({String title, List<AggregatedItem> items});
++
++/// Une rangée montre au plus ce nombre d'affiches ; « Tout voir » ouvre le reste.
++const rowPosterLimit = 20;
 +
 +/// Des rangées simples pour les pages Films, Séries et plateformes.
 +class SectionRows extends StatelessWidget {
@@ -10828,6 +11072,9 @@ index 0000000..8f82a9d
 +      (i) => i.type == 'CollectionFolder' || i.type == 'UserView',
 +    );
 +    final seeAll = wide || section.items.length < 5 ? null : onSeeAll;
++    final count = seeAll != null && section.items.length > rowPosterLimit
++        ? rowPosterLimit
++        : section.items.length;
 +    return Column(
 +      crossAxisAlignment: CrossAxisAlignment.start,
 +      children: [
@@ -10849,10 +11096,10 @@ index 0000000..8f82a9d
 +            scrollDirection: Axis.horizontal,
 +            clipBehavior: PlatformDetection.isTV ? Clip.none : Clip.hardEdge,
 +            padding: const EdgeInsets.symmetric(horizontal: 20),
-+            itemCount: section.items.length + (seeAll == null ? 0 : 1),
++            itemCount: count + (seeAll == null ? 0 : 1),
 +            separatorBuilder: (_, _) => SizedBox(width: large ? 14 : 12),
 +            itemBuilder: (_, index) {
-+              if (index == section.items.length) {
++              if (index == count) {
 +                return TvTap(
 +                  radius: large ? 22 : 14,
 +                  onTap: () => seeAll!(section),
