@@ -11119,10 +11119,10 @@ index 0000000..da81ae7
 +}
 diff --git a/lib/ui/widgets/trailer_video.dart b/lib/ui/widgets/trailer_video.dart
 new file mode 100644
-index 0000000..4b0f70f
+index 0000000..7192df7
 --- /dev/null
 +++ b/lib/ui/widgets/trailer_video.dart
-@@ -0,0 +1,157 @@
+@@ -0,0 +1,173 @@
 +import 'dart:async';
 +
 +import 'package:flutter/material.dart';
@@ -11131,10 +11131,12 @@ index 0000000..4b0f70f
 +
 +import '../../data/services/youtube_stream_resolver.dart';
 +import '../../playback/mpv_player_registry.dart';
++import '../../util/platform_detection.dart';
 +import 'web_youtube_trailer.dart';
 +
 +/// Joue une bande-annonce comme l'écran de la fiche : la page web YouTube
-+/// d'abord, puis le lecteur vidéo de l'appli si elle ne démarre pas.
++/// d'abord, puis le lecteur vidéo de l'appli si elle ne démarre pas. Sur la
++/// télé c'est l'inverse, et en 480p : la page web y saccade.
 +class TrailerVideo extends StatefulWidget {
 +  final String videoId;
 +  final bool muted;
@@ -11161,7 +11163,15 @@ index 0000000..4b0f70f
 +  final _subscriptions = <StreamSubscription<Object?>>[];
 +  Timer? _timeout;
 +  bool _started = false;
-+  bool _useWeb = true;
++  final _tv = PlatformDetection.isTV;
++  late bool _useWeb = !_tv;
++  late bool _webTried = !_tv;
++
++  @override
++  void initState() {
++    super.initState();
++    if (_tv) unawaited(_open());
++  }
 +
 +  Future<void> _open() async {
 +    try {
@@ -11189,7 +11199,7 @@ index 0000000..4b0f70f
 +        }),
 +      );
 +      setState(() => _controller = controller);
-+      _timeout = Timer(const Duration(seconds: 12), _fail);
++      _timeout = Timer(Duration(seconds: _tv ? 8 : 12), _fail);
 +      await YouTubeStreamResolver.preferAudioLanguage(
 +        player,
 +        stream.audioLanguage,
@@ -11198,7 +11208,7 @@ index 0000000..4b0f70f
 +        player,
 +        stream.url,
 +        youTube: true,
-+        maxHeight: 720,
++        maxHeight: _tv ? 480 : 720,
 +        audioLanguage: stream.audioLanguage,
 +      );
 +      if (!mounted || _player != player) return;
@@ -11212,6 +11222,7 @@ index 0000000..4b0f70f
 +  /// La page web n'a pas démarré : on passe au lecteur de l'appli.
 +  void _fallBack() {
 +    if (!mounted || !_useWeb || _started) return;
++    if (_tv) return _fail();
 +    setState(() => _useWeb = false);
 +    unawaited(_open());
 +  }
@@ -11219,6 +11230,11 @@ index 0000000..4b0f70f
 +  void _fail() {
 +    if (!mounted || _started) return;
 +    _release();
++    if (!_webTried) {
++      _webTried = true;
++      setState(() => _useWeb = true);
++      return;
++    }
 +    widget.onFailed('La vidéo n’a pas démarré');
 +  }
 +
