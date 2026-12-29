@@ -7647,7 +7647,7 @@ index 2a15623..b61bcec 100644
      }
    }
 diff --git a/lib/ui/screens/home/home_screen.dart b/lib/ui/screens/home/home_screen.dart
-index ce6dd2c..107de11 100644
+index ce6dd2c..ae7aa72 100644
 --- a/lib/ui/screens/home/home_screen.dart
 +++ b/lib/ui/screens/home/home_screen.dart
 @@ -30,6 +30,8 @@ import '../../../data/repositories/tmdb_repository.dart';
@@ -7846,7 +7846,7 @@ index ce6dd2c..107de11 100644
      if (_homeContentHasRealFocus()) return false;
      if (event.logicalKey.isBackKey) return false;
  
-@@ -5060,6 +5159,522 @@ class HomeRowListState extends State<HomeRowList>
+@@ -5060,6 +5159,582 @@ class HomeRowListState extends State<HomeRowList>
      );
    }
  
@@ -7874,6 +7874,35 @@ index ce6dd2c..107de11 100644
 +    for (final row in rows)
 +      (title: rowDisplayTitle(row.title), items: row.items),
 +  ];
++
++  /// « Tout voir » : la rangée entière. [from] est la page d'où on vient, et
++  /// [open] ce que fait une affiche.
++  void _openRowGrid(
++    BuildContext from,
++    HomeViewModel source,
++    RowSection section, {
++    required Color color,
++    required void Function(BuildContext grid, AggregatedItem item) open,
++  }) {
++    final id = source.rowHolding(section.items)?.id;
++    tvFocused.value = null;
++    Navigator.of(from).push(
++      MaterialPageRoute<void>(
++        builder: (gridContext) => RowGridPage(
++          title: section.title,
++          color: color,
++          source: source,
++          items: () =>
++              (id == null ? null : source.rowById(id)?.items) ?? section.items,
++          loadMore: () {
++            if (id != null) unawaited(source.loadMoreOf(id));
++          },
++          imageUrlFor: _sectionImageUrl,
++          onTap: (item) => open(gridContext, item),
++        ),
++      ),
++    );
++  }
 +
 +  /// Charge les rangées masquées de l'accueil, seulement quand on les ouvre.
 +  void _loadRouted(HomeViewModel source, List<HomeRow> rows) {
@@ -7923,6 +7952,12 @@ index ce6dd2c..107de11 100644
 +          : ('Nouveaux épisodes', 'DateLastContentAdded'),
 +      ('Les mieux notés', 'CommunityRating'),
 +    ];
++    final animation = source.sortedItems(
++      type,
++      'PremiereDate',
++      genres: const ['Animation', 'Anime'],
++      limit: 300,
++    );
 +    final items = await Future.wait([
 +      for (final row in rows) source.sortedItems(type, row.$2),
 +    ]);
@@ -7938,6 +7973,11 @@ index ce6dd2c..107de11 100644
 +    return [
 +      for (var i = 0; i < rows.length; i++)
 +        (title: rows[i].$1, items: items[i]),
++      // Toujours en dernier.
++      (
++        title: films ? "Films d'animation" : 'Dessins animés',
++        items: await animation,
++      ),
 +    ];
 +  }
 +
@@ -7952,7 +7992,8 @@ index ce6dd2c..107de11 100644
 +    final picked = <String, AggregatedItem>{};
 +    for (final item in [
 +      ...trending,
-+      ...sections.last.items,
++      for (final section in sections)
++        if (section.title == 'Les mieux notés') ...section.items,
 +      for (final section in sections) ...section.items,
 +    ]) {
 +      final images = item.rawData['ImageTags'];
@@ -7997,6 +8038,15 @@ index ce6dd2c..107de11 100644
 +              onTap: _openSectionItem,
 +              seeAllLabel: 'Voir tout le catalogue',
 +              onSeeAll: () => _openSectionCatalog(section),
++              onSeeAllRow: (row) => _openRowGrid(
++                context,
++                source,
++                row,
++                color: films
++                    ? const Color(0xFF1E1233)
++                    : const Color(0xFF0B2A2C),
++                open: (_, item) => _openSectionItem(item),
++              ),
 +              featured: _featuredOf(
 +                section == 'films' ? 'Movie' : 'Series',
 +                trending.data ?? const [],
@@ -8208,6 +8258,16 @@ index ce6dd2c..107de11 100644
 +                    ],
 +                    imageUrlFor: _sectionImageUrl,
 +                    onTap: open,
++                    onSeeAllRow: (row) => _openRowGrid(
++                      sheetContext,
++                      source,
++                      row,
++                      color: colors[match]!,
++                      open: (grid, item) {
++                        Navigator.of(grid).pop();
++                        open(item);
++                      },
++                    ),
 +                    seeAllLabel: 'Voir tout le catalogue',
 +                    onSeeAll: () => _openCatalog(
 +                      sheetContext,
@@ -8369,7 +8429,7 @@ index ce6dd2c..107de11 100644
    String _localizedRowTitle(HomeRow row, AppLocalizations l10n) {
      final merge = widget.prefs.effectiveMergeContinueWatchingNextUp;
      return localizeHomeRowTitle(
-@@ -5095,6 +5710,7 @@ class HomeRowListState extends State<HomeRowList>
+@@ -5095,6 +5770,7 @@ class HomeRowListState extends State<HomeRowList>
        } catch (_) {}
        final source = rowConfig['source'] as String? ?? 'imdb';
        final type = rowConfig['type'] as String? ?? 'user_list';
@@ -8377,7 +8437,7 @@ index ce6dd2c..107de11 100644
        final sourceLabel = switch (source) {
          'imdb' => 'IMDb',
          'tmdb' => 'TMDB',
-@@ -5196,8 +5812,140 @@ class HomeRowListState extends State<HomeRowList>
+@@ -5196,8 +5872,147 @@ class HomeRowListState extends State<HomeRowList>
      );
    }
  
@@ -8473,6 +8533,13 @@ index ce6dd2c..107de11 100644
 +                  ),
 +                SectionRows(
 +                  sections: sections,
++                  onSeeAll: (row) => _openRowGrid(
++                    context,
++                    source,
++                    row,
++                    color: const Color(0xFF070708),
++                    open: (_, item) => _openSectionItem(item),
++                  ),
 +                  imageUrlFor: _sectionImageUrl,
 +                  onTap: (item) =>
 +                      item.type == 'CollectionFolder' ||
@@ -8518,7 +8585,7 @@ index ce6dd2c..107de11 100644
      final list = _buildRows(context);
      final topBar = widget.topBar;
      if (topBar == null) return list;
-@@ -5485,6 +6233,7 @@ class HomeRowListState extends State<HomeRowList>
+@@ -5485,6 +6300,7 @@ class HomeRowListState extends State<HomeRowList>
                    ),
                    itemBuilder: (context, index) {
                      if (includeMediaBar && index == 0) {
@@ -8526,7 +8593,7 @@ index ce6dd2c..107de11 100644
                        return ValueListenableBuilder<bool>(
                          valueListenable: _mediaBarVisibleNotifier,
                          builder: (context, mediaBarVisible, _) {
-@@ -5600,7 +6349,8 @@ class HomeRowListState extends State<HomeRowList>
+@@ -5600,7 +6416,8 @@ class HomeRowListState extends State<HomeRowList>
                      if (reuseRows &&
                          kept != null &&
                          identical(kept.row, row) &&
@@ -8536,7 +8603,7 @@ index ce6dd2c..107de11 100644
                        return kept.widget;
                      }
                      final l10n = AppLocalizations.of(context);
-@@ -5642,6 +6392,38 @@ class HomeRowListState extends State<HomeRowList>
+@@ -5642,6 +6459,38 @@ class HomeRowListState extends State<HomeRowList>
                          posterSize: posterSize,
                          rowIndex: rowIndex,
                        );
@@ -8575,7 +8642,7 @@ index ce6dd2c..107de11 100644
                      } else {
                        rowChild = _buildMediaRow(
                          row: row,
-@@ -5657,18 +6439,36 @@ class HomeRowListState extends State<HomeRowList>
+@@ -5657,18 +6506,36 @@ class HomeRowListState extends State<HomeRowList>
                      }
  
                      final contentHeight = _rowContentHeight(row, posterSize, prefs);
@@ -8614,7 +8681,7 @@ index ce6dd2c..107de11 100644
                      final shownRowChild = rowsFadeForTrailer
                          ? ListenableBuilder(
                              listenable:
-@@ -6481,7 +7281,8 @@ class HomeRowListState extends State<HomeRowList>
+@@ -6481,7 +7348,8 @@ class HomeRowListState extends State<HomeRowList>
              item,
              widget.prefs.resolveMediaPreviewMode(),
            );
@@ -8624,7 +8691,7 @@ index ce6dd2c..107de11 100644
              _schedulePreview(item, delay: _previewStartDelay, rowIndex: rowIndex);
            } else {
              _finishSharedPreview();
-@@ -6854,7 +7655,8 @@ class HomeRowListState extends State<HomeRowList>
+@@ -6854,7 +7722,8 @@ class HomeRowListState extends State<HomeRowList>
                            _primeV2FocusedRatings(item);
                          }
                        }
@@ -8635,7 +8702,7 @@ index ce6dd2c..107de11 100644
                        } else {
                          _finishSharedPreview();
 diff --git a/lib/ui/screens/home/home_view_model.dart b/lib/ui/screens/home/home_view_model.dart
-index a50f66e..0973e05 100644
+index a50f66e..02646c6 100644
 --- a/lib/ui/screens/home/home_view_model.dart
 +++ b/lib/ui/screens/home/home_view_model.dart
 @@ -1,4 +1,7 @@
@@ -8689,7 +8756,29 @@ index a50f66e..0973e05 100644
          ),
        ]);
      } finally {
-@@ -1341,7 +1358,7 @@ class HomeViewModel extends ChangeNotifier implements HomeRowSource {
+@@ -1254,7 +1271,20 @@ class HomeViewModel extends ChangeNotifier implements HomeRowSource {
+     if (rowIndex < 0 || rowIndex >= displayedRows.length) return;
+     // Placeholders of sections expected to be empty are hidden, so the index
+     // on screen can differ from the one the paging loaders use.
+-    rowIndex = _rows.indexWhere((row) => row.id == displayedRows[rowIndex].id);
++    await loadMoreOf(displayedRows[rowIndex].id);
++  }
++
++  /// La rangée [id], même si elle est dans une autre page que l'accueil.
++  HomeRow? rowById(String id) =>
++      _rows.where((row) => row.id == id).firstOrNull;
++
++  /// La rangée qui contient exactement cette liste de titres.
++  HomeRow? rowHolding(List<AggregatedItem> items) =>
++      _rows.where((row) => identical(row.items, items)).firstOrNull;
++
++  /// Charge la suite de la rangée [id].
++  Future<void> loadMoreOf(String id) async {
++    final rowIndex = _rows.indexWhere((row) => row.id == id);
+     if (rowIndex < 0) return;
+     final row = _rows[rowIndex];
+     if (!row.hasMore || _inFlightPagingRowIds.contains(row.id)) return;
+@@ -1341,7 +1371,7 @@ class HomeViewModel extends ChangeNotifier implements HomeRowSource {
      String rowId,
    ) => switch (rowId) {
      'nextUp' => _prefs.filterNextUp,
@@ -8698,7 +8787,7 @@ index a50f66e..0973e05 100644
      _ => null,
    };
  
-@@ -1644,12 +1661,12 @@ class HomeViewModel extends ChangeNotifier implements HomeRowSource {
+@@ -1644,12 +1674,12 @@ class HomeViewModel extends ChangeNotifier implements HomeRowSource {
          final row = _multiServerEnabled
              ? await _multiServerRepo.getAggregatedResume()
              : await _dataSource.loadResume(_serverId);
@@ -8713,7 +8802,7 @@ index a50f66e..0973e05 100644
        case HomeSectionType.nextUp:
          final row = _multiServerEnabled
              ? await _multiServerRepo.getAggregatedNextUp()
-@@ -2664,10 +2681,12 @@ class HomeViewModel extends ChangeNotifier implements HomeRowSource {
+@@ -2664,10 +2694,12 @@ class HomeViewModel extends ChangeNotifier implements HomeRowSource {
    void _applyMergedResumeRows(HomeRow? resumeRow, HomeRow? nextUpRow) {
      if (resumeRow == null && nextUpRow == null) return;
      _updateIosWidget(playbackOnly: true);
@@ -8730,7 +8819,7 @@ index a50f66e..0973e05 100644
      final existing = _rows.firstWhereOrNull((r) => r.id == 'resume');
      if (existing != null &&
          keepsPagedRow(
-@@ -2733,12 +2752,12 @@ class HomeViewModel extends ChangeNotifier implements HomeRowSource {
+@@ -2733,12 +2765,12 @@ class HomeViewModel extends ChangeNotifier implements HomeRowSource {
      _rowOffsets[row.id] = offset + _rowPageSize;
  
      final appended = appendNewArrivals(row.items, [
@@ -8746,7 +8835,7 @@ index a50f66e..0973e05 100644
      final index = _rows.indexWhere((r) => r.id == row.id);
      if (index < 0) return;
      _rows = List.of(_rows);
-@@ -2749,6 +2768,204 @@ class HomeViewModel extends ChangeNotifier implements HomeRowSource {
+@@ -2749,6 +2781,211 @@ class HomeViewModel extends ChangeNotifier implements HomeRowSource {
      notifyListeners();
    }
  
@@ -8873,8 +8962,14 @@ index a50f66e..0973e05 100644
 +  Object? get resumeStamp =>
 +      _rows.firstWhereOrNull((r) => r.id == 'resume')?.items;
 +
-+  /// Les 30 premiers titres d'un type sur tout le serveur, triés par [sortBy].
-+  Future<List<AggregatedItem>> sortedItems(String type, String sortBy) async {
++  /// Les premiers titres d'un type sur tout le serveur, triés par [sortBy], et
++  /// limités à [genres] s'il y en a.
++  Future<List<AggregatedItem>> sortedItems(
++    String type,
++    String sortBy, {
++    List<String>? genres,
++    int limit = 30,
++  }) async {
 +    try {
 +      final response = await GetIt.instance<MediaServerClient>().itemsApi
 +          .getItems(
@@ -8882,7 +8977,8 @@ index a50f66e..0973e05 100644
 +            recursive: true,
 +            sortBy: sortBy,
 +            sortOrder: 'Descending',
-+            limit: 30,
++            genres: genres,
++            limit: limit,
 +            fields: 'Overview,CommunityRating,ProductionYear',
 +          );
 +      return [
@@ -9711,10 +9807,10 @@ index 97b83c1..657d59d 100644
    if (isMediaType) {
 diff --git a/lib/ui/widgets/platform_page.dart b/lib/ui/widgets/platform_page.dart
 new file mode 100644
-index 0000000..7f77ceb
+index 0000000..c6be1e4
 --- /dev/null
 +++ b/lib/ui/widgets/platform_page.dart
-@@ -0,0 +1,384 @@
+@@ -0,0 +1,469 @@
 +import 'package:flutter/material.dart';
 +
 +import '../../data/models/aggregated_item.dart';
@@ -9740,6 +9836,8 @@ index 0000000..7f77ceb
 +  final String Function(AggregatedItem item) imageUrlFor;
 +  final void Function(AggregatedItem item) onTap;
 +  final String seeAllLabel;
++  /// « Tout voir » au bout d'une rangée.
++  final void Function(RowSection section)? onSeeAllRow;
 +  final VoidCallback onSeeAll;
 +
 +  /// Titres de la grande bannière (onglets Films et Séries).
@@ -9761,6 +9859,7 @@ index 0000000..7f77ceb
 +    required this.onTap,
 +    required this.seeAllLabel,
 +    required this.onSeeAll,
++    this.onSeeAllRow,
 +    this.featured = const [],
 +    this.featuredImageUrlFor,
 +    this.trailerFor,
@@ -9852,6 +9951,7 @@ index 0000000..7f77ceb
 +                onTap: onTap,
 +                // Deux rangées tiennent sur l'écran de la télé.
 +                large: !tv,
++                onSeeAll: onSeeAllRow,
 +                onLongPress: trailerFor == null
 +                    ? null
 +                    : (item) => showTrailerPopup(
@@ -10099,6 +10199,87 @@ index 0000000..7f77ceb
 +    );
 +  }
 +}
++
++/// Une rangée en entier, sur une grille qui se remplit en descendant.
++class RowGridPage extends StatelessWidget {
++  final String title;
++  final Color color;
++
++  /// Prévient quand la suite est arrivée.
++  final Listenable source;
++  final List<AggregatedItem> Function() items;
++
++  /// Demande la suite. Sans effet quand tout est déjà là.
++  final VoidCallback loadMore;
++  final String Function(AggregatedItem item) imageUrlFor;
++  final void Function(AggregatedItem item) onTap;
++
++  const RowGridPage({
++    super.key,
++    required this.title,
++    required this.color,
++    required this.source,
++    required this.items,
++    required this.loadMore,
++    required this.imageUrlFor,
++    required this.onTap,
++  });
++
++  @override
++  Widget build(BuildContext context) {
++    return Scaffold(
++      backgroundColor: color,
++      appBar: AppBar(
++        backgroundColor: color,
++        foregroundColor: Colors.white,
++        title: Text(title),
++      ),
++      body: ListenableBuilder(
++        listenable: source,
++        builder: (context, _) {
++          final all = items();
++          return GridView.builder(
++            padding: const EdgeInsets.fromLTRB(16, 12, 16, 48),
++            gridDelegate: const SliverGridDelegateWithMaxCrossAxisExtent(
++              maxCrossAxisExtent: 140,
++              childAspectRatio: 2 / 3,
++              mainAxisSpacing: 12,
++              crossAxisSpacing: 12,
++            ),
++            itemCount: all.length,
++            itemBuilder: (_, index) {
++              if (index == all.length - 1) {
++                WidgetsBinding.instance.addPostFrameCallback((_) => loadMore());
++              }
++              final item = all[index];
++              return FocusableWrapper(
++                key: ValueKey(item.id),
++                autofocus: index == 0,
++                autoScroll: true,
++                borderRadius: 14,
++                onSelect: () => onTap(item),
++                child: ClipRRect(
++                  borderRadius: BorderRadius.circular(14),
++                  child: BoundedNetworkImage(
++                    imageUrl: imageUrlFor(item),
++                    fit: BoxFit.cover,
++                    errorBuilder: (_, _, _) => Center(
++                      child: Text(
++                        item.name,
++                        textAlign: TextAlign.center,
++                        style: const TextStyle(color: Colors.white),
++                      ),
++                    ),
++                  ),
++                ),
++              );
++            },
++          );
++        },
++      ),
++    );
++  }
++}
 diff --git a/lib/ui/widgets/platform_row.dart b/lib/ui/widgets/platform_row.dart
 new file mode 100644
 index 0000000..c9b33a5
@@ -10319,10 +10500,10 @@ index 0000000..30fafc5
 +}
 diff --git a/lib/ui/widgets/routed_rows.dart b/lib/ui/widgets/routed_rows.dart
 new file mode 100644
-index 0000000..be45f2f
+index 0000000..76ee681
 --- /dev/null
 +++ b/lib/ui/widgets/routed_rows.dart
-@@ -0,0 +1,117 @@
+@@ -0,0 +1,155 @@
 +import 'package:flutter/material.dart';
 +
 +import '../../data/models/aggregated_item.dart';
@@ -10342,6 +10523,9 @@ index 0000000..be45f2f
 +  /// Appui long sur une affiche (bande-annonce).
 +  final void Function(AggregatedItem item)? onLongPress;
 +
++  /// « Tout voir » au bout de chaque rangée.
++  final void Function(RowSection section)? onSeeAll;
++
 +  /// Grandes affiches et grands titres (pages des plateformes).
 +  final bool large;
 +
@@ -10349,6 +10533,7 @@ index 0000000..be45f2f
 +    super.key,
 +    this.large = false,
 +    this.onLongPress,
++    this.onSeeAll,
 +    required this.sections,
 +    required this.imageUrlFor,
 +    required this.onTap,
@@ -10384,6 +10569,7 @@ index 0000000..be45f2f
 +    final wide = section.items.every(
 +      (i) => i.type == 'CollectionFolder' || i.type == 'UserView',
 +    );
++    final seeAll = wide || section.items.length < 5 ? null : onSeeAll;
 +    return Column(
 +      crossAxisAlignment: CrossAxisAlignment.start,
 +      children: [
@@ -10404,9 +10590,42 @@ index 0000000..be45f2f
 +            scrollDirection: Axis.horizontal,
 +            clipBehavior: PlatformDetection.isTV ? Clip.none : Clip.hardEdge,
 +            padding: const EdgeInsets.symmetric(horizontal: 20),
-+            itemCount: section.items.length,
++            itemCount: section.items.length + (seeAll == null ? 0 : 1),
 +            separatorBuilder: (_, _) => SizedBox(width: large ? 14 : 12),
 +            itemBuilder: (_, index) {
++              if (index == section.items.length) {
++                return TvTap(
++                  radius: large ? 22 : 14,
++                  onTap: () => seeAll!(section),
++                  child: Container(
++                    width: large ? 148 : 130,
++                    alignment: Alignment.center,
++                    decoration: BoxDecoration(
++                      color: Colors.white12,
++                      borderRadius: BorderRadius.circular(large ? 22 : 14),
++                    ),
++                    child: const Column(
++                      mainAxisSize: MainAxisSize.min,
++                      children: [
++                        Icon(
++                          Icons.arrow_forward_rounded,
++                          color: Colors.white,
++                          size: 34,
++                        ),
++                        SizedBox(height: 8),
++                        Text(
++                          'Tout voir',
++                          style: TextStyle(
++                            color: Colors.white,
++                            fontSize: 16,
++                            fontWeight: FontWeight.w700,
++                          ),
++                        ),
++                      ],
++                    ),
++                  ),
++                );
++              }
 +              final item = section.items[index];
 +              return TvTap(
 +                item: item,
