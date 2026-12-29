@@ -11430,10 +11430,10 @@ index 0000000..33dc700
 +}
 diff --git a/lib/ui/widgets/tv_ui.dart b/lib/ui/widgets/tv_ui.dart
 new file mode 100644
-index 0000000..6a9d437
+index 0000000..e2eaa19
 --- /dev/null
 +++ b/lib/ui/widgets/tv_ui.dart
-@@ -0,0 +1,223 @@
+@@ -0,0 +1,295 @@
 +import 'package:flutter/material.dart';
 +import 'package:flutter/services.dart';
 +import 'package:get_it/get_it.dart';
@@ -11503,13 +11503,82 @@ index 0000000..6a9d437
 +}
 +
 +/// Télé : gauche et droite restent dans cette rangée. Au bout, la sélection ne
-+/// bouge plus, au lieu de sauter sur la rangée d'en dessous.
-+class TvRowLock extends StatelessWidget {
++/// bouge plus, au lieu de sauter sur la rangée d'en dessous. En arrivant d'en
++/// haut ou d'en bas, on commence à la première affiche, ou on retrouve celle
++/// qu'on avait quittée si on est déjà passé par cette rangée.
++class TvRowLock extends StatefulWidget {
 +  final Widget child;
 +
-+  const TvRowLock({super.key, required this.child});
++  /// Faux pour le menu, où l'on arrive sur le bouton le plus proche.
++  final bool fromStart;
 +
-+  static KeyEventResult _onKey(FocusNode row, KeyEvent event) {
++  const TvRowLock({super.key, required this.child, this.fromStart = true});
++
++  @override
++  State<TvRowLock> createState() => _TvRowLockState();
++}
++
++class _TvRowLockState extends State<TvRowLock>
++    with AutomaticKeepAliveClientMixin {
++  /// L'affiche quittée en dernier. La rangée est gardée en mémoire avec elle.
++  FocusNode? _last;
++
++  @override
++  bool get wantKeepAlive => _last != null;
++
++  final _row = FocusNode(
++    debugLabel: 'TvRowLock',
++    canRequestFocus: false,
++    skipTraversal: true,
++  );
++
++  @override
++  void dispose() {
++    _row.dispose();
++    super.dispose();
++  }
++
++  void _onFocusChange(bool focused) {
++    if (!focused || !widget.fromStart) return;
++    // Seulement avec les flèches haut et bas : au retour d'une fiche, on
++    // retrouve l'affiche qu'on avait quittée.
++    final keys = HardwareKeyboard.instance.logicalKeysPressed;
++    if (!keys.contains(LogicalKeyboardKey.arrowDown) &&
++        !keys.contains(LogicalKeyboardKey.arrowUp)) {
++      return;
++    }
++    final last = _last;
++    if (last != null && _row.traversalDescendants.contains(last)) {
++      if (!last.hasPrimaryFocus) last.requestFocus();
++      return;
++    }
++    final reached = FocusManager.instance.primaryFocus?.context;
++    if (reached == null) return;
++    final position = Scrollable.maybeOf(
++      reached,
++      axis: Axis.horizontal,
++    )?.position;
++    if (position != null && position.pixels > 0) position.jumpTo(0);
++    WidgetsBinding.instance.addPostFrameCallback((_) {
++      if (!mounted || !_row.hasFocus) return;
++      FocusNode? first;
++      for (final node in _row.traversalDescendants) {
++        if (first == null || node.rect.left < first.rect.left) first = node;
++      }
++      if (first != null && !first.hasPrimaryFocus) first.requestFocus();
++    });
++    WidgetsBinding.instance.scheduleFrame();
++  }
++
++  KeyEventResult _onKey(FocusNode row, KeyEvent event) {
++    if (event.logicalKey == LogicalKeyboardKey.arrowDown ||
++        event.logicalKey == LogicalKeyboardKey.arrowUp) {
++      if (event is! KeyUpEvent && widget.fromStart) {
++        _last = FocusManager.instance.primaryFocus;
++        updateKeepAlive();
++      }
++      return KeyEventResult.ignored;
++    }
 +    final right = event.logicalKey == LogicalKeyboardKey.arrowRight;
 +    if (!right && event.logicalKey != LogicalKeyboardKey.arrowLeft) {
 +      return KeyEventResult.ignored;
@@ -11533,14 +11602,16 @@ index 0000000..6a9d437
 +  }
 +
 +  @override
-+  Widget build(BuildContext context) => PlatformDetection.isTV
-+      ? Focus(
-+          canRequestFocus: false,
-+          skipTraversal: true,
-+          onKeyEvent: _onKey,
-+          child: child,
-+        )
-+      : child;
++  Widget build(BuildContext context) {
++    super.build(context);
++    if (!PlatformDetection.isTV) return widget.child;
++    return Focus(
++      focusNode: _row,
++      onFocusChange: _onFocusChange,
++      onKeyEvent: _onKey,
++      child: widget.child,
++    );
++  }
 +}
 +
 +/// La grande image en largeur d'un titre, ou null s'il n'en a pas.
@@ -11616,6 +11687,7 @@ index 0000000..6a9d437
 +    return SizedBox(
 +      height: 58,
 +      child: TvRowLock(
++        fromStart: false,
 +        child: SingleChildScrollView(
 +        scrollDirection: Axis.horizontal,
 +        padding: const EdgeInsets.fromLTRB(24, 11, 24, 11),
