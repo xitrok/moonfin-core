@@ -7044,6 +7044,111 @@ cs>R;_0n;C^bqotJrvLx|07*qoM6N<$g8!LB;{X5v
 literal 0
 HcmV?d00001
 
+diff --git a/lib/data/services/home_transfer.dart b/lib/data/services/home_transfer.dart
+new file mode 100644
+index 0000000..947531f
+--- /dev/null
++++ b/lib/data/services/home_transfer.dart
+@@ -0,0 +1,99 @@
++import 'dart:convert';
++
++import 'package:get_it/get_it.dart';
++import 'package:jellyfin_preference/jellyfin_preference.dart';
++import 'package:server_core/server_core.dart';
++
++import '../../preference/user_preferences.dart';
++
++/// Copie l'accueil du téléphone vers la télé, en passant par les préférences
++/// d'affichage du compte Jellyfin : aucun plugin n'est nécessaire.
++const _id = 'xitrok_home';
++const _client = 'moonfin';
++const _field = 'home';
++
++/// La dernière copie déjà appliquée sur cet appareil.
++final _applied = Preference<String>(
++  key: 'xitrok_home_applied',
++  defaultValue: '',
++);
++
++List<Preference<String>> get _texts => [
++  UserPreferences.homeSectionsJson,
++  UserPreferences.mdblistApiKey,
++  UserPreferences.tmdbApiKey,
++  UserPreferences.mediaBarContentType,
++  UserPreferences.mediaBarSourceType,
++  UserPreferences.mediaBarItemCount,
++  UserPreferences.mediaBarSortOrder,
++  UserPreferences.mediaBarLibraryIds,
++  UserPreferences.mediaBarCollectionIds,
++  UserPreferences.mediaBarExcludedGenres,
++  UserPreferences.mediaBarExternalLists,
++];
++
++List<Preference<bool>> get _switches => [
++  UserPreferences.mediaBarEnabled,
++  UserPreferences.mdblistWatchingNowEnabled,
++  UserPreferences.imdbTop250MoviesEnabled,
++  UserPreferences.imdbTop250TvShowsEnabled,
++  UserPreferences.imdbMostPopularMoviesEnabled,
++  UserPreferences.imdbMostPopularTvShowsEnabled,
++  UserPreferences.imdbLowestRatedMoviesEnabled,
++  ...UserPreferences.tmdbSectionEnabled.values,
++];
++
++/// Depuis le téléphone. Vrai si le serveur a bien gardé la copie.
++Future<bool> sendHomeToTv() async {
++  try {
++    final prefs = GetIt.instance<UserPreferences>();
++    final api = GetIt.instance<MediaServerClient>().displayPreferencesApi;
++    final home = jsonEncode({
++      'sent': DateTime.now().toIso8601String(),
++      for (final pref in _texts) pref.key: prefs.get(pref),
++      for (final pref in _switches) pref.key: prefs.get(pref),
++    });
++    final current = await api.getDisplayPreferences(_id, client: _client);
++    await api.saveDisplayPreferences(
++      _id,
++      DisplayPreferences(
++        id: current.id,
++        sortBy: current.sortBy,
++        sortOrder: current.sortOrder,
++        viewType: current.viewType,
++        customPrefs: {...current.customPrefs, _field: home},
++      ),
++      client: _client,
++    );
++    final saved = await api.getDisplayPreferences(_id, client: _client);
++    return saved.customPrefs[_field] == home;
++  } catch (_) {
++    return false;
++  }
++}
++
++/// Sur la télé. Vrai si une nouvelle copie vient d'être appliquée.
++Future<bool> applyHomeFromPhone() async {
++  try {
++    final prefs = GetIt.instance<UserPreferences>();
++    final api = GetIt.instance<MediaServerClient>().displayPreferencesApi;
++    final saved = await api.getDisplayPreferences(_id, client: _client);
++    final home = saved.customPrefs[_field];
++    if (home == null || home.isEmpty) return false;
++    final data = jsonDecode(home) as Map<String, dynamic>;
++    final sent = data['sent'] as String;
++    if (prefs.get(_applied) == sent) return false;
++    for (final pref in _texts) {
++      final value = data[pref.key];
++      if (value is String) await prefs.set(pref, value);
++    }
++    for (final pref in _switches) {
++      final value = data[pref.key];
++      if (value is bool) await prefs.set(pref, value);
++    }
++    await prefs.set(_applied, sent);
++    return true;
++  } catch (_) {
++    return false;
++  }
++}
 diff --git a/lib/data/services/justwatch_charts.dart b/lib/data/services/justwatch_charts.dart
 new file mode 100644
 index 0000000..a9e3d0f
@@ -7472,18 +7577,19 @@ index 81d030d..9f9c4bb 100644
      _getIt<AutoDownloadService>().onEpisodeStopped(item.serverId);
    }
 diff --git a/lib/ui/screens/home/home_screen.dart b/lib/ui/screens/home/home_screen.dart
-index ce6dd2c..96ea947 100644
+index ce6dd2c..6ebb139 100644
 --- a/lib/ui/screens/home/home_screen.dart
 +++ b/lib/ui/screens/home/home_screen.dart
-@@ -30,6 +30,7 @@ import '../../../data/repositories/tmdb_repository.dart';
+@@ -30,6 +30,8 @@ import '../../../data/repositories/tmdb_repository.dart';
  import '../../../data/repositories/user_views_repository.dart';
  import '../../widgets/seerr/seerr_shortcuts.dart';
  import '../../widgets/modern_row.dart';
++import '../../../data/services/home_transfer.dart';
 +import '../../../data/services/trailer_lookup.dart';
  import '../../../data/services/theme_music_service.dart';
  import '../../../data/services/media_server_client_factory.dart';
  import '../../../data/services/plugin_sync_service.dart';
-@@ -79,6 +80,13 @@ import '../../widgets/info_area.dart';
+@@ -79,6 +81,13 @@ import '../../widgets/info_area.dart';
  import '../../widgets/left_sidebar.dart';
  import '../../widgets/library_card_art.dart';
  import '../../widgets/library_row.dart';
@@ -7492,29 +7598,37 @@ index ce6dd2c..96ea947 100644
 +import '../../widgets/platform_row.dart';
 +import '../../widgets/platform_page.dart';
 +import '../../widgets/routed_rows.dart';
-+import '../../widgets/tv_shelves.dart';
++import '../../widgets/tv_ui.dart';
 +import '../../widgets/row_routing.dart';
  import '../../widgets/media_bar.dart';
  import '../../widgets/mediabar/aya_media_bar.dart';
  import '../../widgets/mediabar/banner_media_bar.dart';
-@@ -636,8 +644,14 @@ class _HomeShellState extends State<_HomeShell>
-               seasonalFollower &&
-               PlatformDetection.isDesktop &&
+@@ -638,6 +647,8 @@ class _HomeShellState extends State<_HomeShell>
                !PlatformDetection.isTV,
--          child: NavigationLayout(
--            activeRoute: Destinations.home,
-+          child: ValueListenableBuilder<bool>(
-+            valueListenable: tvClassicHome,
-+            builder: (context, classicHome, homeContent) => NavigationLayout(
-+              activeRoute: Destinations.home,
-+              // Sur la télé, le nouvel accueil a son propre menu.
-+              showNavigationChrome: !PlatformDetection.isTV || classicHome,
-+              child: homeContent!,
-+            ),
+           child: NavigationLayout(
+             activeRoute: Destinations.home,
++            // Sur la télé, l'accueil a son propre menu.
++            showNavigationChrome: !PlatformDetection.isTV,
              child: QuickReturnWrapper(
                isAtStart: _isScrolledToTopNotifier,
                onReturn: () => _contentRowsKey.currentState?.returnToTop(),
-@@ -1507,7 +1521,10 @@ class HomeRowListState extends State<HomeRowList>
+@@ -1412,6 +1423,15 @@ class HomeRowListState extends State<HomeRowList>
+       (_) => _updateIsScrolledToTop(),
+     );
+     widget.viewModel.addListener(_onViewModelChanged);
++    final homeSource = widget.viewModel;
++    if (PlatformDetection.isTV && homeSource is HomeViewModel) {
++      // Reprend les rangées envoyées depuis le téléphone.
++      unawaited(
++        applyHomeFromPhone().then((changed) {
++          if (changed && mounted) homeSource.load(forceRefresh: true);
++        }),
++      );
++    }
+     final mediaBarState = widget.mediaBarViewModel?.state;
+     widget.mediaBarViewModel?.addListener(_onMediaBarStateChanged);
+     _lastMediaBarStateRuntime = mediaBarState?.runtimeType;
+@@ -1507,7 +1527,10 @@ class HomeRowListState extends State<HomeRowList>
      final infoAreaHeight = InfoArea.fixedHeight(isMobile: PlatformDetection.useMobileUi, desktopScale: desktopScale);
      final infoBottomPadding = includeMediaBar ? 20.0 : 8.0;
  
@@ -7526,7 +7640,7 @@ index ce6dd2c..96ea947 100644
      _computeRowPeek(rows, rowExtents, posterSize);
      // A peeking row already sits well below the info area, so it needs no band
      // reserved for it.
-@@ -2341,14 +2358,21 @@ class HomeRowListState extends State<HomeRowList>
+@@ -2341,14 +2364,21 @@ class HomeRowListState extends State<HomeRowList>
      if (remote is! List || remote.isEmpty) {
        remote = (await client.itemsApi.getItem(ownerId))['RemoteTrailers'];
      }
@@ -7555,7 +7669,7 @@ index ce6dd2c..96ea947 100644
    }
  
    /// An outside title's trailer, as Moonbase finds it on TMDB.
-@@ -2770,7 +2794,64 @@ class HomeRowListState extends State<HomeRowList>
+@@ -2770,7 +2800,71 @@ class HomeRowListState extends State<HomeRowList>
      };
    }
  
@@ -7568,18 +7682,24 @@ index ce6dd2c..96ea947 100644
 +  double _posterBarHeight() =>
 +      MediaQuery.sizeOf(context).width * 3 / 2 + 70;
 +
-+  Widget _buildPosterBar() {
++  /// L'accueil de la télé, qui reprend celui du téléphone.
++  bool get _tvHome =>
++      PlatformDetection.isTV && widget.viewModel is HomeViewModel;
++
++  Widget _buildPosterBar() =>
++      SizedBox(height: _posterBarHeight(), child: _posterCarousel());
++
++  /// [fallback] remplace le carrousel quand la bannière n'a aucun titre.
++  Widget _posterCarousel({Widget fallback = const SizedBox.shrink()}) {
 +    final viewModel = widget.mediaBarViewModel!;
-+    return SizedBox(
-+      height: _posterBarHeight(),
-+      child: ListenableBuilder(
++    return ListenableBuilder(
 +        listenable: viewModel,
 +        builder: (context, _) {
 +          final slides = {for (final s in viewModel.items) s.itemId: s};
 +          if (slides.isEmpty) {
 +            return viewModel.state is MediaBarLoading
 +                ? const Center(child: CircularProgressIndicator())
-+                : const SizedBox.shrink();
++                : fallback;
 +          }
 +          return FeaturedCarousel(
 +            title: '',
@@ -7595,6 +7715,8 @@ index ce6dd2c..96ea947 100644
 +                    'Overview': slide.overview,
 +                    'ProductionYear': slide.year,
 +                    'RemoteTrailers': slide.remoteTrailers,
++                    'BackdropUrl': slide.backdropUrl,
++                    'CommunityRating': slide.communityRating,
 +                  },
 +                ),
 +            ],
@@ -7611,7 +7733,6 @@ index ce6dd2c..96ea947 100644
 +                context.push(MediaBar.destinationFor(slides[item.id]!)),
 +          );
 +        },
-+      ),
 +    );
 +  }
 +
@@ -7620,7 +7741,7 @@ index ce6dd2c..96ea947 100644
      final size = MediaQuery.sizeOf(context);
      final screenHeight = size.height;
      final screenWidth = size.width;
-@@ -2809,6 +2890,7 @@ class HomeRowListState extends State<HomeRowList>
+@@ -2809,6 +2903,7 @@ class HomeRowListState extends State<HomeRowList>
    /// The bar's slot with no row peeking: its height, plus the top bar Banner
    /// starts below or the room Aya keeps around its frame.
    double _mediaBarSlot() {
@@ -7628,7 +7749,7 @@ index ce6dd2c..96ea947 100644
      final height = _mediaBarHeight();
      if (_isBannerMode()) return height + topBarInset(context, widget.prefs);
      if (_isAyaMode()) {
-@@ -2850,6 +2932,7 @@ class HomeRowListState extends State<HomeRowList>
+@@ -2850,6 +2945,7 @@ class HomeRowListState extends State<HomeRowList>
          : prefs.get(UserPreferences.mediaBarRowPeek) &&
                UserPreferences.mediaBarModeAllowsRowPeek(mode);
      if (!peeks ||
@@ -7636,16 +7757,25 @@ index ce6dd2c..96ea947 100644
          expandedHomeRows(prefs) ||
          !_isMediaBarIncluded() ||
          rows.isEmpty) {
-@@ -4552,6 +4635,8 @@ class HomeRowListState extends State<HomeRowList>
+@@ -3833,7 +3929,7 @@ class HomeRowListState extends State<HomeRowList>
+   /// handler will ever run, so re-assert it on TV. Bails whenever anything
+   /// real still has focus so it never steals.
+   void ensureFocusAfterReturnRefresh({bool retireAnchor = true}) {
+-    if (!mounted || PlatformDetection.useMobileUi) return;
++    if (!mounted || PlatformDetection.useMobileUi || _tvHome) return;
+     WidgetsBinding.instance.addPostFrameCallback((_) {
+       if (!mounted || !_mayRestoreHomeFocus()) return;
+       if (TopToolbar.isFocusedNotifier.value ||
+@@ -4552,6 +4648,8 @@ class HomeRowListState extends State<HomeRowList>
      // Let the focused top navbar handle its own d-pad keys.
      if (TopToolbar.isFocusedNotifier.value) return false;
  
 +    // Le nouvel accueil télé gère lui-même la télécommande.
-+    if (PlatformDetection.isTV && !tvClassicHome.value) return false;
++    if (_tvHome) return false;
      if (_homeContentHasRealFocus()) return false;
      if (event.logicalKey.isBackKey) return false;
  
-@@ -5060,6 +5145,514 @@ class HomeRowListState extends State<HomeRowList>
+@@ -5060,6 +5158,514 @@ class HomeRowListState extends State<HomeRowList>
      );
    }
  
@@ -8160,7 +8290,7 @@ index ce6dd2c..96ea947 100644
    String _localizedRowTitle(HomeRow row, AppLocalizations l10n) {
      final merge = widget.prefs.effectiveMergeContinueWatchingNextUp;
      return localizeHomeRowTitle(
-@@ -5095,6 +5688,7 @@ class HomeRowListState extends State<HomeRowList>
+@@ -5095,6 +5701,7 @@ class HomeRowListState extends State<HomeRowList>
        } catch (_) {}
        final source = rowConfig['source'] as String? ?? 'imdb';
        final type = rowConfig['type'] as String? ?? 'user_list';
@@ -8168,7 +8298,7 @@ index ce6dd2c..96ea947 100644
        final sourceLabel = switch (source) {
          'imdb' => 'IMDb',
          'tmdb' => 'TMDB',
-@@ -5196,8 +5790,102 @@ class HomeRowListState extends State<HomeRowList>
+@@ -5196,8 +5803,138 @@ class HomeRowListState extends State<HomeRowList>
      );
    }
  
@@ -8191,19 +8321,12 @@ index ce6dd2c..96ea947 100644
 +          color: const Color(0xFF070708),
 +          child: Column(
 +            children: [
-+              TvMenuBar(
-+                onPlatform: (name, match) => _openPlatform(
-+                  source.rows,
-+                  AppLocalizations.of(context),
-+                  name,
-+                  match,
-+                ),
-+              ),
++              const TvMenuBar(),
 +              Expanded(
 +                child: KeyedSubtree(
 +                  key: ValueKey(section),
 +                  child: section.isEmpty
-+                      ? _tvHomeShelves(source)
++                      ? _tvHomePage(source)
 +                      : _sectionPage(source, section),
 +                ),
 +              ),
@@ -8214,29 +8337,76 @@ index ce6dd2c..96ea947 100644
 +    );
 +  }
 +
-+  Widget _tvHomeShelves(HomeViewModel source) {
++  /// Dans le même ordre que sur le téléphone : carrousel, cartes, rangées.
++  Widget _tvHomePage(HomeViewModel source) {
 +    return ListenableBuilder(
 +      listenable: source,
 +      builder: (context, _) {
 +        final l10n = AppLocalizations.of(context);
 +        final rows = source.rows;
 +        _loadRouted(source, rows);
-+        return TvShelves(
-+          loading: source.isLoading,
-+          sections: [
-+            for (final row in rows)
-+              (title: _localizedRowTitle(row, l10n), items: row.items),
-+          ],
-+          imageUrlFor: _sectionImageUrl,
-+          onTap: (item) =>
-+              item.type == 'CollectionFolder' || item.type == 'UserView'
-+              ? _navigateToLibrary(context, item)
-+              : _openSectionItem(item),
-+          onLongPress: (item) => showContextMenu(
-+            context,
-+            item,
-+            onChanged: () => setState(() {}),
-+          ),
++        return FutureBuilder<List<AggregatedItem>>(
++          future: _featuredTrending ??= source.weeklyTrending(),
++          builder: (context, snapshot) {
++            final trending = snapshot.data ?? const <AggregatedItem>[];
++            List<AggregatedItem> ofType(String type) => [
++              for (final item in trending)
++                if (item.type == type) item,
++            ];
++            final sections = <RowSection>[
++              for (final row in rows)
++                (title: _localizedRowTitle(row, l10n), items: row.items),
++            ];
++            // Sans rangée « Top 10 » à soi, celles de la semaine.
++            if (!sections.any(
++              (s) => s.items.isNotEmpty &&
++                  s.title.toLowerCase().contains('top 10'),
++            )) {
++              sections.addAll([
++                (title: 'Top 10 séries de la semaine', items: ofType('Series')),
++                (title: 'Top 10 films de la semaine', items: ofType('Movie')),
++              ]);
++            }
++            return ListView(
++              padding: const EdgeInsets.only(bottom: 48),
++              children: [
++                _posterCarousel(
++                  fallback: trending.isEmpty
++                      ? const SizedBox.shrink()
++                      : FeaturedCarousel(
++                          title: '',
++                          items: trending.take(6).toList(),
++                          imageUrlFor: _sectionImageUrl,
++                          onTap: _openSectionItem,
++                          trailerFor: findTrailerId,
++                        ),
++                ),
++                PlatformRow(
++                  onTap: (name, match) =>
++                      _openPlatform(rows, l10n, name, match),
++                ),
++                if (source.isLoading && rows.every((r) => r.items.isEmpty))
++                  const Padding(
++                    padding: EdgeInsets.all(32),
++                    child: Center(child: CircularProgressIndicator()),
++                  ),
++                SectionRows(
++                  sections: sections,
++                  imageUrlFor: _sectionImageUrl,
++                  onTap: (item) =>
++                      item.type == 'CollectionFolder' ||
++                          item.type == 'UserView'
++                      ? _navigateToLibrary(context, item)
++                      : _openSectionItem(item),
++                  onLongPress: (item) => showContextMenu(
++                    context,
++                    item,
++                    onChanged: () => setState(() {}),
++                  ),
++                ),
++              ],
++            );
++          },
 +        );
 +      },
 +    );
@@ -8246,11 +8416,7 @@ index ce6dd2c..96ea947 100644
    Widget build(BuildContext context) {
 +    final source = widget.viewModel;
 +    if (PlatformDetection.isTV && source is HomeViewModel) {
-+      return ValueListenableBuilder<bool>(
-+        valueListenable: tvClassicHome,
-+        builder: (context, classic, _) =>
-+            classic ? _buildHome(context) : _buildTvHome(source),
-+      );
++      return _buildTvHome(source);
 +    }
 +    final home = _buildHome(context);
 +    if (source is! HomeViewModel) return home;
@@ -8271,7 +8437,7 @@ index ce6dd2c..96ea947 100644
      final list = _buildRows(context);
      final topBar = widget.topBar;
      if (topBar == null) return list;
-@@ -5485,6 +6173,7 @@ class HomeRowListState extends State<HomeRowList>
+@@ -5485,6 +6222,7 @@ class HomeRowListState extends State<HomeRowList>
                    ),
                    itemBuilder: (context, index) {
                      if (includeMediaBar && index == 0) {
@@ -8279,7 +8445,7 @@ index ce6dd2c..96ea947 100644
                        return ValueListenableBuilder<bool>(
                          valueListenable: _mediaBarVisibleNotifier,
                          builder: (context, mediaBarVisible, _) {
-@@ -5600,7 +6289,8 @@ class HomeRowListState extends State<HomeRowList>
+@@ -5600,7 +6338,8 @@ class HomeRowListState extends State<HomeRowList>
                      if (reuseRows &&
                          kept != null &&
                          identical(kept.row, row) &&
@@ -8289,7 +8455,7 @@ index ce6dd2c..96ea947 100644
                        return kept.widget;
                      }
                      final l10n = AppLocalizations.of(context);
-@@ -5642,6 +6332,38 @@ class HomeRowListState extends State<HomeRowList>
+@@ -5642,6 +6381,38 @@ class HomeRowListState extends State<HomeRowList>
                          posterSize: posterSize,
                          rowIndex: rowIndex,
                        );
@@ -8328,7 +8494,7 @@ index ce6dd2c..96ea947 100644
                      } else {
                        rowChild = _buildMediaRow(
                          row: row,
-@@ -5657,18 +6379,36 @@ class HomeRowListState extends State<HomeRowList>
+@@ -5657,18 +6428,36 @@ class HomeRowListState extends State<HomeRowList>
                      }
  
                      final contentHeight = _rowContentHeight(row, posterSize, prefs);
@@ -8367,7 +8533,7 @@ index ce6dd2c..96ea947 100644
                      final shownRowChild = rowsFadeForTrailer
                          ? ListenableBuilder(
                              listenable:
-@@ -6481,7 +7221,8 @@ class HomeRowListState extends State<HomeRowList>
+@@ -6481,7 +7270,8 @@ class HomeRowListState extends State<HomeRowList>
              item,
              widget.prefs.resolveMediaPreviewMode(),
            );
@@ -8377,7 +8543,7 @@ index ce6dd2c..96ea947 100644
              _schedulePreview(item, delay: _previewStartDelay, rowIndex: rowIndex);
            } else {
              _finishSharedPreview();
-@@ -6854,7 +7595,8 @@ class HomeRowListState extends State<HomeRowList>
+@@ -6854,7 +7644,8 @@ class HomeRowListState extends State<HomeRowList>
                            _primeV2FocusedRatings(item);
                          }
                        }
@@ -8828,10 +8994,10 @@ index 12200f3..4726d20 100644
          if (tab == BottomNavTab.libraries) {
 diff --git a/lib/ui/widgets/featured_carousel.dart b/lib/ui/widgets/featured_carousel.dart
 new file mode 100644
-index 0000000..bc0b880
+index 0000000..1d69eb2
 --- /dev/null
 +++ b/lib/ui/widgets/featured_carousel.dart
-@@ -0,0 +1,352 @@
+@@ -0,0 +1,516 @@
 +import 'dart:async';
 +
 +import 'package:flutter/material.dart';
@@ -8841,7 +9007,10 @@ index 0000000..bc0b880
 +import '../navigation/app_router.dart';
 +import '../navigation/destinations.dart';
 +import 'bounded_network_image.dart';
++import 'focus/focusable_wrapper.dart';
++import 'trailer_popup.dart';
 +import 'trailer_video.dart';
++import 'tv_ui.dart';
 +
 +/// Grandes affiches qui défilent sur toute la largeur, au format 2/3 pour
 +/// être montrées en entier.
@@ -8991,6 +9160,7 @@ index 0000000..bc0b880
 +  Widget build(BuildContext context) {
 +    final current = widget.items[_page.clamp(0, widget.items.length - 1)];
 +    final overview = (current.rawData['Overview'] as String? ?? '').trim();
++    if (PlatformDetection.isTV) return _tv(current);
 +    return Column(
 +      children: [
 +        AspectRatio(
@@ -9099,6 +9269,166 @@ index 0000000..bc0b880
 +                height: 1.3,
 +              ),
 +            ),
++          ),
++        ),
++      ],
++    );
++  }
++
++  void _turn(int step) {
++    if (!_controller.hasClients) return;
++    _controller.animateToPage(
++      (_page + step) % widget.items.length,
++      duration: const Duration(milliseconds: 400),
++      curve: Curves.easeInOut,
++    );
++  }
++
++  /// Télé : le même carrousel, en largeur. Gauche et droite changent d'affiche,
++  /// OK ouvre la fiche, OK maintenu lance la bande-annonce.
++  Widget _tv(AggregatedItem current) {
++    final trailerFor = widget.trailerFor;
++    return Padding(
++      padding: const EdgeInsets.fromLTRB(24, 6, 24, 10),
++      child: SizedBox(
++        height: MediaQuery.sizeOf(context).height * 0.6,
++        child: FocusableWrapper(
++          disableScale: true,
++          autoScroll: true,
++          borderRadius: 22,
++          onSelect: () => widget.onTap(current),
++          enableLongPress: trailerFor != null,
++          onLongPress: trailerFor == null
++              ? null
++              : () => showTrailerPopup(
++                  context,
++                  item: current,
++                  trailerFor: trailerFor,
++                  onOpen: widget.onTap,
++                ),
++          onNavigateLeft: () => _turn(-1),
++          onNavigateRight: () => _turn(1),
++          child: ClipRRect(
++            borderRadius: BorderRadius.circular(22),
++            child: Stack(
++              fit: StackFit.expand,
++              children: [
++                PageView.builder(
++                  controller: _controller,
++                  itemCount: widget.items.length,
++                  onPageChanged: (page) {
++                    setState(() => _page = page);
++                    _restartTimer();
++                  },
++                  itemBuilder: (_, index) => _tvSlide(widget.items[index]),
++                ),
++                Positioned(
++                  left: 32,
++                  bottom: 18,
++                  child: Row(
++                    children: [
++                      for (var i = 0; i < widget.items.length; i++)
++                        Container(
++                          width: i == _page ? 18 : 6,
++                          height: 6,
++                          margin: const EdgeInsets.only(right: 6),
++                          decoration: BoxDecoration(
++                            color: i == _page ? Colors.white : Colors.white38,
++                            borderRadius: BorderRadius.circular(3),
++                          ),
++                        ),
++                    ],
++                  ),
++                ),
++              ],
++            ),
++          ),
++        ),
++      ),
++    );
++  }
++
++  /// La grande image en fond, le résumé à gauche et l'affiche entière à droite.
++  Widget _tvSlide(AggregatedItem item) {
++    final poster = widget.imageUrlFor(item);
++    final year = item.rawData['ProductionYear'];
++    final rating = item.rawData['CommunityRating'] as num?;
++    final overview = (item.rawData['Overview'] as String? ?? '').trim();
++    return Stack(
++      fit: StackFit.expand,
++      children: [
++        BoundedNetworkImage(
++          imageUrl: tvBackdropUrl(item) ?? poster,
++          fit: BoxFit.cover,
++          errorBuilder: (_, _, _) =>
++              const ColoredBox(color: Color(0xFF16161C)),
++        ),
++        const DecoratedBox(
++          decoration: BoxDecoration(
++            gradient: LinearGradient(
++              colors: [Color(0xF2070708), Color(0x99070708), Color(0x33070708)],
++            ),
++          ),
++        ),
++        Padding(
++          padding: const EdgeInsets.fromLTRB(32, 18, 28, 18),
++          child: Row(
++            children: [
++              Expanded(
++                child: Column(
++                  mainAxisAlignment: MainAxisAlignment.center,
++                  crossAxisAlignment: CrossAxisAlignment.start,
++                  children: [
++                    Text(
++                      item.name,
++                      maxLines: 2,
++                      overflow: TextOverflow.ellipsis,
++                      style: const TextStyle(
++                        color: Colors.white,
++                        fontSize: 34,
++                        height: 1.1,
++                        fontWeight: FontWeight.w900,
++                      ),
++                    ),
++                    const SizedBox(height: 8),
++                    Text(
++                      [
++                        if (year != null) '$year',
++                        if (rating != null) '★ ${rating.toStringAsFixed(1)}',
++                      ].join('  •  '),
++                      style: const TextStyle(
++                        color: Colors.white70,
++                        fontSize: 15,
++                      ),
++                    ),
++                    const SizedBox(height: 8),
++                    Text(
++                      overview,
++                      maxLines: 4,
++                      overflow: TextOverflow.ellipsis,
++                      style: const TextStyle(
++                        color: Colors.white70,
++                        fontSize: 14,
++                        height: 1.35,
++                      ),
++                    ),
++                    const SizedBox(height: 16),
++                  ],
++                ),
++              ),
++              const SizedBox(width: 48),
++              AspectRatio(
++                aspectRatio: 2 / 3,
++                child: ClipRRect(
++                  borderRadius: BorderRadius.circular(14),
++                  child: BoundedNetworkImage(
++                    imageUrl: poster,
++                    fit: BoxFit.cover,
++                    errorBuilder: (_, _, _) => const SizedBox.shrink(),
++                  ),
++                ),
++              ),
++            ],
 +          ),
 +        ),
 +      ],
@@ -9242,10 +9572,10 @@ index 97b83c1..657d59d 100644
    if (isMediaType) {
 diff --git a/lib/ui/widgets/platform_page.dart b/lib/ui/widgets/platform_page.dart
 new file mode 100644
-index 0000000..6e2c290
+index 0000000..9412c7a
 --- /dev/null
 +++ b/lib/ui/widgets/platform_page.dart
-@@ -0,0 +1,364 @@
+@@ -0,0 +1,381 @@
 +import 'package:flutter/material.dart';
 +
 +import '../../data/models/aggregated_item.dart';
@@ -9255,7 +9585,7 @@ index 0000000..6e2c290
 +import 'focus/focusable_wrapper.dart';
 +import 'routed_rows.dart';
 +import 'trailer_popup.dart';
-+import 'tv_shelves.dart';
++import 'tv_ui.dart';
 +
 +/// La page d'une plateforme, ou des onglets Films et Séries : affiches inclinées en fond, grand logo,
 +/// compteur, puis les rangées.
@@ -9302,26 +9632,7 @@ index 0000000..6e2c290
 +
 +  @override
 +  Widget build(BuildContext context) {
-+    if (PlatformDetection.isTV) {
-+      return TvShelves(
-+        color: color,
-+        logoAsset: logoAsset,
-+        sections: sections,
-+        loading: loading,
-+        imageUrlFor: imageUrlFor,
-+        onTap: onTap,
-+        onLongPress: trailerFor == null
-+            ? null
-+            : (item) => showTrailerPopup(
-+                context,
-+                item: item,
-+                trailerFor: trailerFor!,
-+                onOpen: onTap,
-+              ),
-+        seeAllLabel: seeAllLabel,
-+        onSeeAll: onSeeAll,
-+      );
-+    }
++    final tv = PlatformDetection.isTV;
 +    // Chaque titre n'est compté qu'une fois, même présent dans deux rangées.
 +    final unique = <String, AggregatedItem>{
 +      for (final section in sections)
@@ -9345,7 +9656,7 @@ index 0000000..6e2c290
 +          ),
 +        ),
 +        child: ListView(
-+          padding: EdgeInsets.only(bottom: _isTab ? 140 : 48),
++          padding: EdgeInsets.only(bottom: _isTab && !tv ? 140 : 48),
 +          children: [
 +            if (_isTab && featured.isNotEmpty) ...[
 +              FeaturedCarousel(
@@ -9358,10 +9669,10 @@ index 0000000..6e2c290
 +              ),
 +              const SizedBox(height: 14),
 +            ] else
-+              _header(context, unique.take(5).toList(), counts),
++              _header(context, unique.take(tv ? 9 : 5).toList(), counts),
 +            Padding(
 +              padding: const EdgeInsets.fromLTRB(20, 4, 20, 0),
-+              child: FilledButton.icon(
++              child: tv ? _tvSeeAll() : FilledButton.icon(
 +                onPressed: onSeeAll,
 +                style: FilledButton.styleFrom(
 +                  backgroundColor: Colors.white,
@@ -9399,7 +9710,8 @@ index 0000000..6e2c290
 +                sections: sections,
 +                imageUrlFor: imageUrlFor,
 +                onTap: onTap,
-+                large: true,
++                // Deux rangées tiennent sur l'écran de la télé.
++                large: !tv,
 +                onLongPress: trailerFor == null
 +                    ? null
 +                    : (item) => showTrailerPopup(
@@ -9415,6 +9727,39 @@ index 0000000..6e2c290
 +    );
 +  }
 +
++  Widget _tvSeeAll() => Align(
++    alignment: Alignment.centerLeft,
++    child: TvTap(
++      // Une page de plateforme s'ouvre avec ce bouton déjà choisi.
++      autofocus: !_isTab,
++      radius: 24,
++      onTap: onSeeAll,
++      child: Container(
++        height: 44,
++        padding: const EdgeInsets.symmetric(horizontal: 24),
++        decoration: BoxDecoration(
++          color: Colors.white,
++          borderRadius: BorderRadius.circular(24),
++        ),
++        child: Row(
++          mainAxisSize: MainAxisSize.min,
++          children: [
++            const Icon(Icons.grid_view_rounded, size: 20, color: Colors.black),
++            const SizedBox(width: 10),
++            Text(
++              seeAllLabel,
++              style: const TextStyle(
++                color: Colors.black,
++                fontSize: 16,
++                fontWeight: FontWeight.bold,
++              ),
++            ),
++          ],
++        ),
++      ),
++    ),
++  );
++
 +  Widget _header(
 +    BuildContext context,
 +    List<AggregatedItem> posters,
@@ -9425,7 +9770,8 @@ index 0000000..6e2c290
 +      height: height,
 +      child: LayoutBuilder(
 +        builder: (context, constraints) {
-+          final step = constraints.maxWidth / 4;
++          final step = 
++              constraints.maxWidth / (PlatformDetection.isTV ? 8 : 4);
 +          return Stack(
 +            clipBehavior: Clip.hardEdge,
 +            children: [
@@ -9495,7 +9841,8 @@ index 0000000..6e2c290
 +                  ],
 +                ),
 +              ),
-+              if (!_isTab)
++              // Sur la télé, c'est la touche Retour qui ferme.
++              if (!_isTab && !PlatformDetection.isTV)
 +                Positioned(
 +                top: 14,
 +                right: 14,
@@ -9612,11 +9959,14 @@ index 0000000..6e2c290
 +}
 diff --git a/lib/ui/widgets/platform_row.dart b/lib/ui/widgets/platform_row.dart
 new file mode 100644
-index 0000000..cdb811d
+index 0000000..c9b33a5
 --- /dev/null
 +++ b/lib/ui/widgets/platform_row.dart
-@@ -0,0 +1,52 @@
+@@ -0,0 +1,61 @@
 +import 'package:flutter/material.dart';
++
++import '../../util/platform_detection.dart';
++import 'tv_ui.dart';
 +
 +/// Les plateformes affichées, dans cet ordre. `match` est cherché dans le nom
 +/// des rangées de l'accueil.
@@ -9638,11 +9988,16 @@ index 0000000..cdb811d
 +
 +  @override
 +  Widget build(BuildContext context) {
++    // Sur la télé, les cinq cartes remplissent la largeur.
++    final tv = PlatformDetection.isTV;
++    final width = tv ? (MediaQuery.sizeOf(context).width - 96) / 5 : 154.0;
++    final height = tv ? width * 100 / 154 : 100.0;
 +    return SizedBox(
-+      height: platformRowHeight,
++      height: tv ? height + 24 : platformRowHeight,
 +      child: ListView.separated(
 +        scrollDirection: Axis.horizontal,
-+        padding: const EdgeInsets.fromLTRB(16, 12, 16, 12),
++        clipBehavior: tv ? Clip.none : Clip.hardEdge,
++        padding: EdgeInsets.fromLTRB(tv ? 24 : 16, 12, tv ? 24 : 16, 12),
 +        itemCount: platformCards.length,
 +        separatorBuilder: (_, _) => const SizedBox(width: 12),
 +        itemBuilder: (context, index) {
@@ -9650,14 +10005,15 @@ index 0000000..cdb811d
 +          return Semantics(
 +            button: true,
 +            label: platform.name,
-+            child: GestureDetector(
++            child: TvTap(
++              radius: 16,
 +              onTap: () => onTap(platform.name, platform.match),
 +              child: ClipRRect(
 +                borderRadius: BorderRadius.circular(16),
 +                child: Image.asset(
 +                  platform.asset,
-+                  width: 154,
-+                  height: 100,
++                  width: width,
++                  height: height,
 +                  fit: BoxFit.cover,
 +                ),
 +              ),
@@ -9821,15 +10177,17 @@ index 0000000..30fafc5
 +}
 diff --git a/lib/ui/widgets/routed_rows.dart b/lib/ui/widgets/routed_rows.dart
 new file mode 100644
-index 0000000..8d0b2a4
+index 0000000..d7c94ce
 --- /dev/null
 +++ b/lib/ui/widgets/routed_rows.dart
-@@ -0,0 +1,108 @@
+@@ -0,0 +1,112 @@
 +import 'package:flutter/material.dart';
 +
 +import '../../data/models/aggregated_item.dart';
++import '../../util/platform_detection.dart';
 +import 'bounded_network_image.dart';
 +import 'top_ten_row.dart';
++import 'tv_ui.dart';
 +
 +typedef RowSection = ({String title, List<AggregatedItem> items});
 +
@@ -9898,12 +10256,14 @@ index 0000000..8d0b2a4
 +          height: large ? 222 : 195,
 +          child: ListView.separated(
 +            scrollDirection: Axis.horizontal,
++            clipBehavior: PlatformDetection.isTV ? Clip.none : Clip.hardEdge,
 +            padding: const EdgeInsets.symmetric(horizontal: 20),
 +            itemCount: section.items.length,
 +            separatorBuilder: (_, _) => SizedBox(width: large ? 14 : 12),
 +            itemBuilder: (_, index) {
 +              final item = section.items[index];
-+              return GestureDetector(
++              return TvTap(
++                radius: large ? 22 : 14,
 +                onTap: () => onTap(item),
 +                onLongPress: onLongPress == null
 +                    ? null
@@ -9964,15 +10324,17 @@ index 0000000..5dd8464
 +    : title.substring(title.indexOf('/') + 1).trim();
 diff --git a/lib/ui/widgets/top_ten_row.dart b/lib/ui/widgets/top_ten_row.dart
 new file mode 100644
-index 0000000..1dc88c1
+index 0000000..fd354c3
 --- /dev/null
 +++ b/lib/ui/widgets/top_ten_row.dart
-@@ -0,0 +1,121 @@
+@@ -0,0 +1,142 @@
 +import 'package:flutter/material.dart';
 +
 +import '../../data/models/aggregated_item.dart';
++import '../../util/platform_detection.dart';
 +import 'bounded_network_image.dart';
 +import 'library_row.dart';
++import 'tv_ui.dart';
 +
 +/// Rangée « Top 10 » : un grand chiffre en partie caché derrière chaque affiche.
 +/// Le 1 est blanc plein, les suivants en contour.
@@ -10025,67 +10387,86 @@ index 0000000..1dc88c1
 +              ..color = Colors.white),
 +    );
 +
-+    return Semantics(
-+      button: true,
-+      label: '$rank. ${item.name}',
-+      child: GestureDetector(
-+        behavior: HitTestBehavior.opaque,
-+        onTap: () => onTap(item),
-+        onLongPress: () => onLongPress(item),
++    final tv = PlatformDetection.isTV;
++    final poster = ClipRRect(
++      borderRadius: BorderRadius.circular(8),
++      child: ColoredBox(
++        color: const Color(0xFF22222A),
 +        child: SizedBox(
-+          width: numberWidth + posterWidth,
++          width: posterWidth,
 +          height: posterHeight,
-+          child: Stack(
-+            children: [
-+              Positioned(
-+                left: 0,
-+                bottom: 0,
-+                width: numberWidth + overlap,
-+                height: posterHeight,
-+                child: ExcludeSemantics(
-+                  child: FittedBox(
-+                    fit: BoxFit.contain,
-+                    alignment: Alignment.bottomRight,
-+                    child: Text(
-+                      '$rank',
-+                      textDirection: TextDirection.ltr,
-+                      style: style,
-+                    ),
-+                  ),
++          child: BoundedNetworkImage(
++            imageUrl: imageUrlFor(item),
++            fit: BoxFit.cover,
++            errorBuilder: (_, _, _) => Center(
++              child: Padding(
++                padding: const EdgeInsets.all(6),
++                child: Text(
++                  item.name,
++                  textAlign: TextAlign.center,
++                  maxLines: 3,
++                  overflow: TextOverflow.ellipsis,
++                  style: const TextStyle(color: Colors.white),
 +                ),
 +              ),
-+              Positioned(
-+                left: numberWidth,
-+                top: 0,
-+                width: posterWidth,
-+                height: posterHeight,
-+                child: ClipRRect(
-+                  borderRadius: BorderRadius.circular(8),
-+                  child: ColoredBox(
-+                    color: const Color(0xFF22222A),
-+                    child: BoundedNetworkImage(
-+                      imageUrl: imageUrlFor(item),
-+                      fit: BoxFit.cover,
-+                      errorBuilder: (_, _, _) => Center(
-+                        child: Padding(
-+                          padding: const EdgeInsets.all(6),
-+                          child: Text(
-+                            item.name,
-+                            textAlign: TextAlign.center,
-+                            maxLines: 3,
-+                            overflow: TextOverflow.ellipsis,
-+                            style: const TextStyle(color: Colors.white),
-+                          ),
-+                        ),
-+                      ),
-+                    ),
-+                  ),
-+                ),
-+              ),
-+            ],
++            ),
 +          ),
 +        ),
 +      ),
++    );
++    final card = SizedBox(
++      width: numberWidth + posterWidth,
++      height: posterHeight,
++      child: Stack(
++        clipBehavior: tv ? Clip.none : Clip.hardEdge,
++        children: [
++          Positioned(
++            left: 0,
++            bottom: 0,
++            width: numberWidth + overlap,
++            height: posterHeight,
++            child: ExcludeSemantics(
++              child: FittedBox(
++                fit: BoxFit.contain,
++                alignment: Alignment.bottomRight,
++                child: Text(
++                  '$rank',
++                  textDirection: TextDirection.ltr,
++                  style: style,
++                ),
++              ),
++            ),
++          ),
++          Positioned(
++            left: numberWidth,
++            top: 0,
++            width: posterWidth,
++            height: posterHeight,
++            // Sur la télé, seule l'affiche est encadrée, pas le chiffre.
++            child: tv
++                ? TvTap(
++                    radius: 8,
++                    onTap: () => onTap(item),
++                    onLongPress: () => onLongPress(item),
++                    child: poster,
++                  )
++                : poster,
++          ),
++        ],
++      ),
++    );
++
++    return Semantics(
++      button: true,
++      label: '$rank. ${item.name}',
++      child: tv
++          ? card
++          : GestureDetector(
++              behavior: HitTestBehavior.opaque,
++              onTap: () => onTap(item),
++              onLongPress: () => onLongPress(item),
++              child: card,
++            ),
 +    );
 +  }
 +}
@@ -10287,12 +10668,12 @@ index 0000000..4b0f70f
 +    );
 +  }
 +}
-diff --git a/lib/ui/widgets/tv_shelves.dart b/lib/ui/widgets/tv_shelves.dart
+diff --git a/lib/ui/widgets/tv_ui.dart b/lib/ui/widgets/tv_ui.dart
 new file mode 100644
-index 0000000..e3f6714
+index 0000000..adaafb0
 --- /dev/null
-+++ b/lib/ui/widgets/tv_shelves.dart
-@@ -0,0 +1,434 @@
++++ b/lib/ui/widgets/tv_ui.dart
+@@ -0,0 +1,166 @@
 +import 'package:flutter/material.dart';
 +import 'package:get_it/get_it.dart';
 +import 'package:go_router/go_router.dart';
@@ -10300,426 +10681,158 @@ index 0000000..e3f6714
 +
 +import '../../data/models/aggregated_item.dart';
 +import '../../data/services/media_server_client_factory.dart';
++import '../../util/platform_detection.dart';
 +import '../navigation/destinations.dart';
 +import '../screens/settings/settings_side_panel.dart';
-+import 'bounded_network_image.dart';
 +import 'focus/focusable_wrapper.dart';
-+import 'platform_row.dart';
-+import 'routed_rows.dart';
 +import 'row_routing.dart';
 +import 'settings/settings_panel.dart';
 +import 'user_menu_dialog.dart';
 +
-+/// Vrai quand on est revenu à l'accueil d'origine de Moonfin sur la télé.
-+final tvClassicHome = ValueNotifier<bool>(false);
++/// Un élément qu'on touche au téléphone, et qu'on choisit à la télécommande
++/// sur la télé (OK pour ouvrir, OK maintenu pour l'appui long).
++class TvTap extends StatelessWidget {
++  final Widget child;
++  final VoidCallback onTap;
++  final VoidCallback? onLongPress;
++  final double radius;
++  final bool autofocus;
 +
-+/// Le menu du haut sur la télé.
++  const TvTap({
++    super.key,
++    required this.child,
++    required this.onTap,
++    this.onLongPress,
++    this.radius = 14,
++    this.autofocus = false,
++  });
++
++  @override
++  Widget build(BuildContext context) {
++    if (!PlatformDetection.isTV) {
++      return GestureDetector(
++        onTap: onTap,
++        onLongPress: onLongPress,
++        child: child,
++      );
++    }
++    return FocusableWrapper(
++      autofocus: autofocus,
++      autoScroll: true,
++      borderRadius: radius,
++      onSelect: onTap,
++      onLongPress: onLongPress,
++      enableLongPress: onLongPress != null,
++      child: child,
++    );
++  }
++}
++
++/// La grande image en largeur d'un titre, ou null s'il n'en a pas.
++String? tvBackdropUrl(AggregatedItem item) {
++  final given = item.rawData['BackdropUrl'];
++  if (given is String && given.isNotEmpty) return given;
++  if (item.serverId == 'seerr') return null;
++  final tags = item.rawData['BackdropImageTags'];
++  if (tags is! List || tags.isEmpty) return null;
++  final client =
++      GetIt.instance<MediaServerClientFactory>().getClientIfExists(
++        item.serverId,
++      ) ??
++      GetIt.instance<MediaServerClient>();
++  return client.imageApi.getBackdropImageUrl(
++    item.id,
++    maxWidth: 1280,
++    tag: tags.first.toString(),
++  );
++}
++
++/// La barre du téléphone (Accueil, Films, Séries…), en haut de la télé.
 +class TvMenuBar extends StatelessWidget {
-+  final void Function(String name, String match) onPlatform;
++  const TvMenuBar({super.key});
 +
-+  const TvMenuBar({super.key, required this.onPlatform});
-+
-+  Widget _item({
-+    required VoidCallback onSelect,
-+    String? label,
-+    IconData? icon,
++  Widget _item(
++    String label,
++    IconData icon,
++    VoidCallback onSelect, {
 +    bool selected = false,
-+    bool autofocus = false,
 +  }) {
 +    final color = selected ? Colors.black : Colors.white;
 +    return Padding(
-+      padding: const EdgeInsets.symmetric(horizontal: 3),
-+      child: FocusableWrapper(
-+        autofocus: autofocus,
-+        autoScroll: true,
-+        borderRadius: 20,
-+        onSelect: onSelect,
++      padding: const EdgeInsets.only(right: 8),
++      child: TvTap(
++        radius: 20,
++        autofocus: selected,
++        onTap: onSelect,
 +        child: Container(
-+          height: 34,
++          height: 36,
 +          padding: const EdgeInsets.symmetric(horizontal: 14),
-+          alignment: Alignment.center,
 +          decoration: BoxDecoration(
 +            color: selected ? Colors.white : Colors.white10,
 +            borderRadius: BorderRadius.circular(20),
 +          ),
-+          child: icon != null
-+              ? Icon(icon, size: 18, color: color)
-+              : Text(
-+                  label!,
-+                  style: TextStyle(
-+                    color: color,
-+                    fontSize: 14,
-+                    fontWeight: FontWeight.w700,
-+                  ),
++          child: Row(
++            mainAxisSize: MainAxisSize.min,
++            children: [
++              Icon(icon, size: 18, color: color),
++              const SizedBox(width: 7),
++              Text(
++                label,
++                style: TextStyle(
++                  color: color,
++                  fontSize: 14,
++                  fontWeight: FontWeight.w700,
 +                ),
++              ),
++            ],
++          ),
 +        ),
 +      ),
 +    );
 +  }
 +
 +  @override
-+  Widget build(BuildContext context) {
-+    final section = homeSection.value;
++  Widget build(BuildContext context) => ValueListenableBuilder<String>(
++    valueListenable: homeSection,
++    builder: (context, section, _) => _bar(context, section),
++  );
++
++  Widget _bar(BuildContext context, String section) {
 +    return SizedBox(
 +      height: 58,
 +      child: SingleChildScrollView(
 +        scrollDirection: Axis.horizontal,
-+        padding: const EdgeInsets.fromLTRB(32, 12, 32, 8),
++        padding: const EdgeInsets.fromLTRB(24, 11, 24, 11),
 +        child: Row(
 +          children: [
 +            _item(
-+              label: 'Accueil',
++              'Accueil',
++              Icons.home_rounded,
++              () => homeSection.value = '',
 +              selected: section.isEmpty,
-+              autofocus: true,
-+              onSelect: () => homeSection.value = '',
 +            ),
 +            _item(
-+              label: 'Films',
++              'Films',
++              Icons.movie_outlined,
++              () => homeSection.value = 'films',
 +              selected: section == 'films',
-+              onSelect: () => homeSection.value = 'films',
 +            ),
 +            _item(
-+              label: 'Séries',
++              'Séries',
++              Icons.tv,
++              () => homeSection.value = 'series',
 +              selected: section == 'series',
-+              onSelect: () => homeSection.value = 'series',
-+            ),
-+            for (final platform in platformCards)
-+              _item(
-+                label: platform.name,
-+                onSelect: () => onPlatform(platform.name, platform.match),
-+              ),
-+            _item(
-+              icon: Icons.search,
-+              onSelect: () => context.push(Destinations.search),
-+            ),
-+            _item(icon: Icons.person, onSelect: () => showUserMenu(context)),
-+            _item(
-+              icon: Icons.settings,
-+              onSelect: () =>
-+                  SettingsPanel.open(context, const SettingsSidePanel()),
 +            ),
 +            _item(
-+              label: 'Ancien accueil',
-+              onSelect: () => tvClassicHome.value = true,
++              'Rechercher',
++              Icons.search,
++              () => context.push(Destinations.search),
 +            ),
-+          ],
-+        ),
-+      ),
-+    );
-+  }
-+}
-+
-+/// Page télé : en haut la grande image du titre choisi, en dessous les rangées.
-+class TvShelves extends StatefulWidget {
-+  final List<RowSection> sections;
-+  final String Function(AggregatedItem item) imageUrlFor;
-+  final void Function(AggregatedItem item) onTap;
-+  final void Function(AggregatedItem item)? onLongPress;
-+  final bool loading;
-+  final Color color;
-+  final String? logoAsset;
-+  final String? seeAllLabel;
-+  final VoidCallback? onSeeAll;
-+
-+  const TvShelves({
-+    super.key,
-+    required this.sections,
-+    required this.imageUrlFor,
-+    required this.onTap,
-+    this.onLongPress,
-+    this.loading = false,
-+    this.color = const Color(0xFF070708),
-+    this.logoAsset,
-+    this.seeAllLabel,
-+    this.onSeeAll,
-+  });
-+
-+  @override
-+  State<TvShelves> createState() => _TvShelvesState();
-+}
-+
-+class _TvShelvesState extends State<TvShelves> {
-+  final _picked = ValueNotifier<AggregatedItem?>(null);
-+
-+  @override
-+  void dispose() {
-+    _picked.dispose();
-+    super.dispose();
-+  }
-+
-+  String? _backdropUrl(AggregatedItem item) {
-+    if (item.serverId == 'seerr') return null;
-+    var id = item.id;
-+    var tags = item.rawData['BackdropImageTags'];
-+    if (tags is! List || tags.isEmpty) {
-+      tags = item.rawData['ParentBackdropImageTags'];
-+      id = item.rawData['ParentBackdropItemId']?.toString() ?? id;
-+    }
-+    if (tags is! List || tags.isEmpty) return null;
-+    final client =
-+        GetIt.instance<MediaServerClientFactory>().getClientIfExists(
-+          item.serverId,
-+        ) ??
-+        GetIt.instance<MediaServerClient>();
-+    return client.imageApi.getBackdropImageUrl(
-+      id,
-+      maxWidth: 1280,
-+      tag: tags.first.toString(),
-+    );
-+  }
-+
-+  Widget _hero(double height) {
-+    return SizedBox(
-+      height: height,
-+      child: ValueListenableBuilder<AggregatedItem?>(
-+        valueListenable: _picked,
-+        builder: (context, picked, _) {
-+          final item =
-+              picked ??
-+              widget.sections
-+                  .where((s) => s.items.isNotEmpty)
-+                  .firstOrNull
-+                  ?.items
-+                  .first;
-+          final url = item == null ? null : _backdropUrl(item);
-+          final year = item?.rawData['ProductionYear'];
-+          final rating = item?.rawData['CommunityRating'] as num?;
-+          final overview = item?.rawData['Overview'] as String? ?? '';
-+          return Stack(
-+            fit: StackFit.expand,
-+            children: [
-+              if (url != null)
-+                Positioned(
-+                  top: 0,
-+                  bottom: 0,
-+                  right: 0,
-+                  width: height * 16 / 9,
-+                  child: Image.network(
-+                    url,
-+                    key: ValueKey(url),
-+                    fit: BoxFit.cover,
-+                    errorBuilder: (_, _, _) => const SizedBox.shrink(),
-+                  ),
-+                ),
-+              if (url != null)
-+                Positioned(
-+                  top: 0,
-+                  bottom: 0,
-+                  right: height * 16 / 9 - 180,
-+                  width: 180,
-+                  child: DecoratedBox(
-+                    decoration: BoxDecoration(
-+                      gradient: LinearGradient(
-+                        colors: [
-+                          widget.color,
-+                          widget.color.withValues(alpha: 0),
-+                        ],
-+                      ),
-+                    ),
-+                  ),
-+                ),
-+              Positioned(
-+                left: 40,
-+                top: 8,
-+                bottom: 8,
-+                width: 420,
-+                child: Column(
-+                  mainAxisAlignment: MainAxisAlignment.end,
-+                  crossAxisAlignment: CrossAxisAlignment.start,
-+                  children: [
-+                    if (widget.logoAsset case final logo?)
-+                      SizedBox(
-+                        height: 44,
-+                        child: Image.asset(logo, fit: BoxFit.contain),
-+                      ),
-+                    if (item != null) ...[
-+                      Text(
-+                        item.name,
-+                        maxLines: 1,
-+                        overflow: TextOverflow.ellipsis,
-+                        style: const TextStyle(
-+                          color: Colors.white,
-+                          fontSize: 28,
-+                          fontWeight: FontWeight.w900,
-+                        ),
-+                      ),
-+                      Text(
-+                        [
-+                          if (year != null) '$year',
-+                          if (rating != null) '★ ${rating.toStringAsFixed(1)}',
-+                        ].join('  •  '),
-+                        style: const TextStyle(
-+                          color: Colors.white70,
-+                          fontSize: 13,
-+                        ),
-+                      ),
-+                      const SizedBox(height: 4),
-+                      Text(
-+                        overview,
-+                        maxLines: 3,
-+                        overflow: TextOverflow.ellipsis,
-+                        style: const TextStyle(
-+                          color: Colors.white70,
-+                          fontSize: 12,
-+                          height: 1.3,
-+                        ),
-+                      ),
-+                    ],
-+                  ],
-+                ),
-+              ),
-+            ],
-+          );
-+        },
-+      ),
-+    );
-+  }
-+
-+  Widget _card(AggregatedItem item, int? rank) {
-+    final poster = FocusableWrapper(
-+      autoScroll: true,
-+      borderRadius: 12,
-+      onSelect: () => widget.onTap(item),
-+      onLongPress: widget.onLongPress == null
-+          ? null
-+          : () => widget.onLongPress!(item),
-+      enableLongPress: widget.onLongPress != null,
-+      onFocusChange: (focused) {
-+        if (focused) _picked.value = item;
-+      },
-+      semanticLabel: item.name,
-+      child: ClipRRect(
-+        borderRadius: BorderRadius.circular(12),
-+        child: SizedBox(
-+          width: 108,
-+          height: 162,
-+          child: BoundedNetworkImage(
-+            imageUrl: widget.imageUrlFor(item),
-+            fit: BoxFit.cover,
-+            errorBuilder: (_, _, _) => Center(
-+              child: Text(
-+                item.name,
-+                textAlign: TextAlign.center,
-+                style: const TextStyle(color: Colors.white, fontSize: 12),
-+              ),
-+            ),
-+          ),
-+        ),
-+      ),
-+    );
-+    if (rank == null) return poster;
-+    return Row(
-+      mainAxisSize: MainAxisSize.min,
-+      crossAxisAlignment: CrossAxisAlignment.end,
-+      children: [
-+        Text(
-+          '$rank',
-+          style: const TextStyle(
-+            color: Colors.white,
-+            fontSize: 110,
-+            height: 0.85,
-+            letterSpacing: -8,
-+            fontWeight: FontWeight.w900,
-+          ),
-+        ),
-+        const SizedBox(width: 6),
-+        poster,
-+      ],
-+    );
-+  }
-+
-+  Widget _row(RowSection section) {
-+    final top = section.title.toLowerCase().contains('top 10');
-+    final count = top && section.items.length > 10 ? 10 : section.items.length;
-+    return Column(
-+      crossAxisAlignment: CrossAxisAlignment.start,
-+      children: [
-+        Padding(
-+          padding: const EdgeInsets.fromLTRB(40, 10, 40, 4),
-+          child: Text(
-+            section.title,
-+            style: const TextStyle(
-+              color: Colors.white,
-+              fontSize: 18,
-+              fontWeight: FontWeight.w800,
-+            ),
-+          ),
-+        ),
-+        SizedBox(
-+          height: 182,
-+          child: ListView.separated(
-+            scrollDirection: Axis.horizontal,
-+            padding: const EdgeInsets.symmetric(horizontal: 40, vertical: 10),
-+            itemCount: count,
-+            separatorBuilder: (_, _) => const SizedBox(width: 14),
-+            itemBuilder: (_, index) =>
-+                _card(section.items[index], top ? index + 1 : null),
-+          ),
-+        ),
-+      ],
-+    );
-+  }
-+
-+  @override
-+  Widget build(BuildContext context) {
-+    final sections = [
-+      for (final section in widget.sections)
-+        if (section.items.isNotEmpty) section,
-+    ];
-+    final seeAll = widget.onSeeAll;
-+    return Material(
-+      color: widget.color,
-+      child: LayoutBuilder(
-+        builder: (context, constraints) => Column(
-+          children: [
-+            _hero(constraints.maxHeight * 0.42),
-+            Expanded(
-+              child: sections.isEmpty
-+                  ? Center(
-+                      child: widget.loading
-+                          ? const CircularProgressIndicator(color: Colors.white)
-+                          : const Text(
-+                              'Aucun titre pour le moment.',
-+                              style: TextStyle(color: Colors.white70),
-+                            ),
-+                    )
-+                  : ListView(
-+                      padding: const EdgeInsets.only(bottom: 40),
-+                      // Les rangées voisines sont prêtes pour la télécommande.
-+                      cacheExtent: 800,
-+                      children: [
-+                        for (final section in sections) _row(section),
-+                        if (seeAll != null)
-+                          Padding(
-+                            padding: const EdgeInsets.fromLTRB(40, 16, 40, 0),
-+                            child: Align(
-+                              alignment: Alignment.centerLeft,
-+                              child: FocusableWrapper(
-+                                autoScroll: true,
-+                                borderRadius: 22,
-+                                onSelect: seeAll,
-+                                child: Container(
-+                                  padding: const EdgeInsets.symmetric(
-+                                    horizontal: 24,
-+                                    vertical: 10,
-+                                  ),
-+                                  decoration: BoxDecoration(
-+                                    color: Colors.white,
-+                                    borderRadius: BorderRadius.circular(22),
-+                                  ),
-+                                  child: Text(
-+                                    widget.seeAllLabel ?? 'Voir tout',
-+                                    style: const TextStyle(
-+                                      color: Colors.black,
-+                                      fontWeight: FontWeight.bold,
-+                                    ),
-+                                  ),
-+                                ),
-+                              ),
-+                            ),
-+                          ),
-+                      ],
-+                    ),
++            _item('Profil', Icons.person, () => showUserMenu(context)),
++            _item(
++              'Réglages',
++              Icons.settings,
++              () => SettingsPanel.open(context, const SettingsSidePanel()),
 +            ),
 +          ],
 +        ),
@@ -10728,10 +10841,18 @@ index 0000000..e3f6714
 +  }
 +}
 diff --git a/lib/ui/widgets/user_menu_dialog.dart b/lib/ui/widgets/user_menu_dialog.dart
-index bbf93df..a7c1560 100644
+index bbf93df..1d1a7c7 100644
 --- a/lib/ui/widgets/user_menu_dialog.dart
 +++ b/lib/ui/widgets/user_menu_dialog.dart
-@@ -35,6 +35,7 @@ import 'overlay_sheet.dart';
+@@ -16,6 +16,7 @@ import '../../auth/repositories/user_repository.dart';
+ import '../../auth/services/silo_household.dart';
+ import '../../auth/store/authentication_store.dart';
+ import '../../data/services/avatar_pack_service.dart';
++import '../../data/services/home_transfer.dart';
+ import '../../data/services/media_server_client_factory.dart';
+ import '../../l10n/app_localizations.dart';
+ import '../../data/services/pin_guard.dart';
+@@ -35,6 +36,7 @@ import 'overlay_sheet.dart';
  import 'pin_entry_dialog.dart';
  import 'remote_control_dialog.dart';
  import 'settings/settings_panel.dart';
@@ -10739,7 +10860,29 @@ index bbf93df..a7c1560 100644
  import 'profile_carousel.dart';
  import 'focus/menu_action_row.dart';
  import 'focus/focus_theme.dart';
-@@ -571,8 +572,103 @@ class _AccountDialogState extends State<_AccountDialog> {
+@@ -536,6 +538,21 @@ class _AccountDialogState extends State<_AccountDialog> {
+     );
+ 
+     return [
++      if (PlatformDetection.useMobileUi)
++        action('Envoyer mon accueil à la télé', () async {
++          final messenger = ScaffoldMessenger.maybeOf(context);
++          Navigator.of(context).pop();
++          final sent = await sendHomeToTv();
++          messenger?.showSnackBar(
++            SnackBar(
++              content: Text(
++                sent
++                    ? 'Accueil envoyé. Ferme et rouvre Moonfin sur la télé.'
++                    : "L'envoi n'a pas marché.",
++              ),
++            ),
++          );
++        }, icon: Icons.tv),
+       // A remote may have no menu key to open the carousel's picture menu.
+       if (PlatformDetection.isTV && _avatarsOffered)
+         action(
+@@ -571,8 +588,103 @@ class _AccountDialogState extends State<_AccountDialog> {
    }
  
    @override
@@ -10845,7 +10988,7 @@ index bbf93df..a7c1560 100644
  
    Widget _buildWide(BuildContext context) {
      final l10n = AppLocalizations.of(context);
-@@ -656,77 +752,245 @@ class _AccountDialogState extends State<_AccountDialog> {
+@@ -656,77 +768,245 @@ class _AccountDialogState extends State<_AccountDialog> {
      );
    }
  
@@ -10936,8 +11079,23 @@ index bbf93df..a7c1560 100644
 +                color: AppColorScheme.onSurface,
 +                fontSize: 30,
 +                fontWeight: FontWeight.w800,
-+              ),
-+            ),
+               ),
+-              const SizedBox(height: 24),
+-            ],
+-            ProfileStrip(
+-              entries: entries,
+-              selected: _selected,
+-              onSelected: (index) => setState(() => _selected = index),
+-              onAdd: _busy || _pictureBusy ? null : _addUser,
+-              addLabel: l10n.addUser,
+             ),
+-            if (selected != null) ...[
+-              const SizedBox(height: 20),
+-              ProfilePrimaryButton(
+-                label: _isActive(selected)
+-                    ? l10n.continueAsUser(selected.user.name)
+-                    : l10n.switchToUser(selected.user.name),
+-                onPressed: _busy || _pictureBusy
 +            if (error != null)
 +              Padding(
 +                padding: const EdgeInsets.fromLTRB(20, 8, 20, 0),
@@ -10972,23 +11130,8 @@ index bbf93df..a7c1560 100644
 +                    },
 +                  ),
 +                ),
-               ),
--              const SizedBox(height: 24),
--            ],
--            ProfileStrip(
--              entries: entries,
--              selected: _selected,
--              onSelected: (index) => setState(() => _selected = index),
--              onAdd: _busy || _pictureBusy ? null : _addUser,
--              addLabel: l10n.addUser,
-             ),
--            if (selected != null) ...[
--              const SizedBox(height: 20),
--              ProfilePrimaryButton(
--                label: _isActive(selected)
--                    ? l10n.continueAsUser(selected.user.name)
--                    : l10n.switchToUser(selected.user.name),
--                onPressed: _busy || _pictureBusy
++              ),
++            ),
 +            Padding(
 +              padding: const EdgeInsets.fromLTRB(16, 8, 16, 16),
 +              child: Wrap(
@@ -11147,7 +11290,7 @@ index bbf93df..a7c1560 100644
              ),
            ],
          ),
-@@ -1207,3 +1471,126 @@ class _PictureMenu extends StatelessWidget {
+@@ -1207,3 +1487,126 @@ class _PictureMenu extends StatelessWidget {
      );
    }
  }
@@ -11274,6 +11417,19 @@ index bbf93df..a7c1560 100644
 +    );
 +  }
 +}
+diff --git a/packages/server_core/lib/src/models/system_models.dart b/packages/server_core/lib/src/models/system_models.dart
+index 9ad78be..0a6bcef 100644
+--- a/packages/server_core/lib/src/models/system_models.dart
++++ b/packages/server_core/lib/src/models/system_models.dart
+@@ -110,7 +110,7 @@ class DisplayPreferences {
+         sortOrder: json['SortOrder'] as String?,
+         viewType: json['ViewType'] as String?,
+         customPrefs: (json['CustomPrefs'] as Map<String, dynamic>?)
+-                ?.map((k, v) => MapEntry(k, v as String)) ??
++                ?.map((k, v) => MapEntry(k, v?.toString() ?? '')) ??
+             const {},
+       );
+ 
 diff --git a/pubspec.yaml b/pubspec.yaml
 index eb6b540..1c6fe90 100644
 --- a/pubspec.yaml
