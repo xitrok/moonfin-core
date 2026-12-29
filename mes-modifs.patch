@@ -7472,7 +7472,7 @@ index 81d030d..9f9c4bb 100644
      _getIt<AutoDownloadService>().onEpisodeStopped(item.serverId);
    }
 diff --git a/lib/ui/screens/home/home_screen.dart b/lib/ui/screens/home/home_screen.dart
-index ce6dd2c..0842fef 100644
+index ce6dd2c..ceb95ab 100644
 --- a/lib/ui/screens/home/home_screen.dart
 +++ b/lib/ui/screens/home/home_screen.dart
 @@ -30,6 +30,7 @@ import '../../../data/repositories/tmdb_repository.dart';
@@ -7508,7 +7508,36 @@ index ce6dd2c..0842fef 100644
      _computeRowPeek(rows, rowExtents, posterSize);
      // A peeking row already sits well below the info area, so it needs no band
      // reserved for it.
-@@ -2770,7 +2780,64 @@ class HomeRowListState extends State<HomeRowList>
+@@ -2341,14 +2351,21 @@ class HomeRowListState extends State<HomeRowList>
+     if (remote is! List || remote.isEmpty) {
+       remote = (await client.itemsApi.getItem(ownerId))['RemoteTrailers'];
+     }
+-    if (remote is! List) return null;
+-    for (final trailer in remote.whereType<Map>()) {
+-      final url = trailer['Url']?.toString();
+-      if (url == null) continue;
+-      final source = await _youTubeTrailerSource(url, ownerId);
+-      if (source != null) return source;
++    if (remote is List) {
++      for (final trailer in remote.whereType<Map>()) {
++        final url = trailer['Url']?.toString();
++        if (url == null) continue;
++        final source = await _youTubeTrailerSource(url, ownerId);
++        if (source != null) return source;
++      }
+     }
+-    return null;
++    // Rien sur le serveur : on cherche sur YouTube.
++    final found = await findTrailerId(item);
++    if (found == null) return null;
++    return _youTubeTrailerSource(
++      'https://www.youtube.com/watch?v=$found',
++      ownerId,
++    );
+   }
+ 
+   /// An outside title's trailer, as Moonbase finds it on TMDB.
+@@ -2770,7 +2787,64 @@ class HomeRowListState extends State<HomeRowList>
      };
    }
  
@@ -7573,7 +7602,7 @@ index ce6dd2c..0842fef 100644
      final size = MediaQuery.sizeOf(context);
      final screenHeight = size.height;
      final screenWidth = size.width;
-@@ -2809,6 +2876,7 @@ class HomeRowListState extends State<HomeRowList>
+@@ -2809,6 +2883,7 @@ class HomeRowListState extends State<HomeRowList>
    /// The bar's slot with no row peeking: its height, plus the top bar Banner
    /// starts below or the room Aya keeps around its frame.
    double _mediaBarSlot() {
@@ -7581,7 +7610,7 @@ index ce6dd2c..0842fef 100644
      final height = _mediaBarHeight();
      if (_isBannerMode()) return height + topBarInset(context, widget.prefs);
      if (_isAyaMode()) {
-@@ -2850,6 +2918,7 @@ class HomeRowListState extends State<HomeRowList>
+@@ -2850,6 +2925,7 @@ class HomeRowListState extends State<HomeRowList>
          : prefs.get(UserPreferences.mediaBarRowPeek) &&
                UserPreferences.mediaBarModeAllowsRowPeek(mode);
      if (!peeks ||
@@ -7589,7 +7618,7 @@ index ce6dd2c..0842fef 100644
          expandedHomeRows(prefs) ||
          !_isMediaBarIncluded() ||
          rows.isEmpty) {
-@@ -5060,6 +5129,511 @@ class HomeRowListState extends State<HomeRowList>
+@@ -5060,6 +5136,511 @@ class HomeRowListState extends State<HomeRowList>
      );
    }
  
@@ -8101,7 +8130,7 @@ index ce6dd2c..0842fef 100644
    String _localizedRowTitle(HomeRow row, AppLocalizations l10n) {
      final merge = widget.prefs.effectiveMergeContinueWatchingNextUp;
      return localizeHomeRowTitle(
-@@ -5095,6 +5669,7 @@ class HomeRowListState extends State<HomeRowList>
+@@ -5095,6 +5676,7 @@ class HomeRowListState extends State<HomeRowList>
        } catch (_) {}
        final source = rowConfig['source'] as String? ?? 'imdb';
        final type = rowConfig['type'] as String? ?? 'user_list';
@@ -8109,7 +8138,7 @@ index ce6dd2c..0842fef 100644
        final sourceLabel = switch (source) {
          'imdb' => 'IMDb',
          'tmdb' => 'TMDB',
-@@ -5198,6 +5773,23 @@ class HomeRowListState extends State<HomeRowList>
+@@ -5198,6 +5780,23 @@ class HomeRowListState extends State<HomeRowList>
  
    @override
    Widget build(BuildContext context) {
@@ -8133,7 +8162,7 @@ index ce6dd2c..0842fef 100644
      final list = _buildRows(context);
      final topBar = widget.topBar;
      if (topBar == null) return list;
-@@ -5485,6 +6077,7 @@ class HomeRowListState extends State<HomeRowList>
+@@ -5485,6 +6084,7 @@ class HomeRowListState extends State<HomeRowList>
                    ),
                    itemBuilder: (context, index) {
                      if (includeMediaBar && index == 0) {
@@ -8141,7 +8170,7 @@ index ce6dd2c..0842fef 100644
                        return ValueListenableBuilder<bool>(
                          valueListenable: _mediaBarVisibleNotifier,
                          builder: (context, mediaBarVisible, _) {
-@@ -5600,7 +6193,8 @@ class HomeRowListState extends State<HomeRowList>
+@@ -5600,7 +6200,8 @@ class HomeRowListState extends State<HomeRowList>
                      if (reuseRows &&
                          kept != null &&
                          identical(kept.row, row) &&
@@ -8151,7 +8180,7 @@ index ce6dd2c..0842fef 100644
                        return kept.widget;
                      }
                      final l10n = AppLocalizations.of(context);
-@@ -5642,6 +6236,38 @@ class HomeRowListState extends State<HomeRowList>
+@@ -5642,6 +6243,38 @@ class HomeRowListState extends State<HomeRowList>
                          posterSize: posterSize,
                          rowIndex: rowIndex,
                        );
@@ -8190,7 +8219,7 @@ index ce6dd2c..0842fef 100644
                      } else {
                        rowChild = _buildMediaRow(
                          row: row,
-@@ -5657,18 +6283,36 @@ class HomeRowListState extends State<HomeRowList>
+@@ -5657,18 +6290,36 @@ class HomeRowListState extends State<HomeRowList>
                      }
  
                      final contentHeight = _rowContentHeight(row, posterSize, prefs);
@@ -8229,7 +8258,7 @@ index ce6dd2c..0842fef 100644
                      final shownRowChild = rowsFadeForTrailer
                          ? ListenableBuilder(
                              listenable:
-@@ -6481,7 +7125,8 @@ class HomeRowListState extends State<HomeRowList>
+@@ -6481,7 +7132,8 @@ class HomeRowListState extends State<HomeRowList>
              item,
              widget.prefs.resolveMediaPreviewMode(),
            );
@@ -8239,7 +8268,7 @@ index ce6dd2c..0842fef 100644
              _schedulePreview(item, delay: _previewStartDelay, rowIndex: rowIndex);
            } else {
              _finishSharedPreview();
-@@ -6854,7 +7499,8 @@ class HomeRowListState extends State<HomeRowList>
+@@ -6854,7 +7506,8 @@ class HomeRowListState extends State<HomeRowList>
                            _primeV2FocusedRatings(item);
                          }
                        }
@@ -10056,6 +10085,296 @@ index 0000000..c9cce8d
 +    );
 +  }
 +}
+diff --git a/lib/ui/widgets/user_menu_dialog.dart b/lib/ui/widgets/user_menu_dialog.dart
+index bbf93df..b37714c 100644
+--- a/lib/ui/widgets/user_menu_dialog.dart
++++ b/lib/ui/widgets/user_menu_dialog.dart
+@@ -656,77 +656,229 @@ class _AccountDialogState extends State<_AccountDialog> {
+     );
+   }
+ 
++  /// Téléphone : « Qui regarde ? », toucher un profil suffit pour entrer.
+   Widget _buildSheet(BuildContext context) {
+-    final l10n = AppLocalizations.of(context);
+-    final selected = _accounts.isEmpty ? null : _accounts[_selected];
+-    final entries = [for (final a in _accounts) _entryFor(a)];
++    final active = _activeAccount;
++    final error = _pictureError;
++    final severalServers = _accounts.map((a) => a.server.id).toSet().length > 1;
+     return SafeArea(
+       top: false,
+-      child: SingleChildScrollView(
+-        padding: const EdgeInsets.fromLTRB(16, 0, 16, 16),
++      child: SizedBox(
++        height: MediaQuery.sizeOf(context).height * 0.85,
+         child: Column(
+-          mainAxisSize: MainAxisSize.min,
+           children: [
+-            Row(
+-              children: [
+-                Expanded(
+-                  child: Text(
+-                    l10n.switchUser,
+-                    style: TextStyle(
+-                      fontSize: 20,
+-                      fontWeight: FontWeight.w600,
+-                      color: AppColorScheme.onSurface,
+-                    ),
+-                    overflow: TextOverflow.ellipsis,
+-                  ),
+-                ),
+-                _CircleActionButton(
++            Padding(
++              padding: const EdgeInsets.symmetric(horizontal: 16),
++              child: Align(
++                alignment: Alignment.centerRight,
++                child: _CircleActionButton(
+                   icon: Icons.close,
+                   onPressed: _busy ? null : () => Navigator.of(context).pop(),
+                   focusColor: Theme.of(context).colorScheme.primary,
+                 ),
+-              ],
++              ),
+             ),
+-            const SizedBox(height: 12),
+-            if (selected != null) ...[
+-              ProfileHero(
+-                entry: entries[_selected],
+-                subtitle: _buildAccountSubtitle(selected),
+-                onPrevious: _selected > 0
+-                    ? () => setState(() => _selected--)
+-                    : null,
+-                onNext: _selected < _accounts.length - 1
+-                    ? () => setState(() => _selected++)
+-                    : null,
+-                onEditPicture: _openPictureMenu,
+-                editPictureLabel: l10n.profilePictureEditHint,
++            if (active != null)
++              Text(
++                active.server.name.toUpperCase(),
++                style: TextStyle(
++                  color: Theme.of(context).colorScheme.primary,
++                  fontSize: 13,
++                  fontWeight: FontWeight.w800,
++                  letterSpacing: 3,
++                ),
++              ),
++            const SizedBox(height: 16),
++            Text(
++              'Qui regarde ?',
++              style: TextStyle(
++                color: AppColorScheme.onSurface,
++                fontSize: 30,
++                fontWeight: FontWeight.w800,
++              ),
++            ),
++            if (error != null)
++              Padding(
++                padding: const EdgeInsets.fromLTRB(20, 8, 20, 0),
++                child: Text(
++                  error,
++                  textAlign: TextAlign.center,
++                  style: TextStyle(color: Theme.of(context).colorScheme.error),
++                ),
++              ),
++            // La grille défile seule : les boutons du bas ne la recouvrent pas.
++            Expanded(
++              child: Center(
++                child: SingleChildScrollView(
++                  padding: const EdgeInsets.all(16),
++                  child: LayoutBuilder(
++                    builder: (context, constraints) {
++                      // Trois profils par ligne.
++                      final size = ((constraints.maxWidth - 36) / 3).clamp(
++                        72.0,
++                        130.0,
++                      );
++                      return Wrap(
++                        alignment: WrapAlignment.center,
++                        spacing: 18,
++                        runSpacing: 22,
++                        children: [
++                          for (final account in _accounts)
++                            _profileTile(account, size, severalServers),
++                          _addTile(size),
++                        ],
++                      );
++                    },
++                  ),
++                ),
++              ),
++            ),
++            Padding(
++              padding: const EdgeInsets.fromLTRB(16, 8, 16, 16),
++              child: Wrap(
++                alignment: WrapAlignment.center,
++                spacing: 8,
++                runSpacing: 8,
++                children: _buildActions(compact: true),
+               ),
+-              const SizedBox(height: 24),
+-            ],
+-            ProfileStrip(
+-              entries: entries,
+-              selected: _selected,
+-              onSelected: (index) => setState(() => _selected = index),
+-              onAdd: _busy || _pictureBusy ? null : _addUser,
+-              addLabel: l10n.addUser,
+             ),
+-            if (selected != null) ...[
+-              const SizedBox(height: 20),
+-              ProfilePrimaryButton(
+-                label: _isActive(selected)
+-                    ? l10n.continueAsUser(selected.user.name)
+-                    : l10n.switchToUser(selected.user.name),
+-                onPressed: _busy || _pictureBusy
++          ],
++        ),
++      ),
++    );
++  }
++
++  Widget _profileTile(_StoredAccount account, double size, bool showServer) {
++    final selected = _isActive(account);
++    final url = _avatarUrl(account);
++    final name = account.user.name;
++    final radius = BorderRadius.circular(20);
++    final initial = DecoratedBox(
++      decoration: BoxDecoration(
++        gradient: LinearGradient(
++          begin: Alignment.topLeft,
++          end: Alignment.bottomRight,
++          colors: [
++            Theme.of(context).colorScheme.primary,
++            const Color(0xFF2A0807),
++          ],
++        ),
++      ),
++      child: Center(
++        child: Text(
++          name.isEmpty ? '?' : name.characters.first.toUpperCase(),
++          style: TextStyle(
++            color: Colors.white,
++            fontSize: size * 0.45,
++            fontWeight: FontWeight.w800,
++          ),
++        ),
++      ),
++    );
++    return SizedBox(
++      width: size,
++      child: Column(
++        mainAxisSize: MainAxisSize.min,
++        children: [
++          Stack(
++            children: [
++              GestureDetector(
++                onTap: _busy || _pictureBusy
+                     ? null
+-                    : () => _switchAccount(selected),
++                    : () => _switchAccount(account),
++                child: Container(
++                  width: size,
++                  height: size,
++                  foregroundDecoration: selected
++                      ? BoxDecoration(
++                          borderRadius: radius,
++                          border: Border.all(color: Colors.white, width: 3),
++                        )
++                      : null,
++                  child: ClipRRect(
++                    borderRadius: radius,
++                    child: Stack(
++                      fit: StackFit.expand,
++                      children: [
++                        initial,
++                        if (url != null)
++                          Image.network(
++                            url,
++                            fit: BoxFit.cover,
++                            errorBuilder: (_, _, _) => const SizedBox.shrink(),
++                          ),
++                        if (selected && _pictureSending)
++                          const Center(child: CircularProgressIndicator()),
++                      ],
++                    ),
++                  ),
++                ),
+               ),
++              // Changer la photo du profil en cours.
++              if (selected && _pictureRules != null)
++                Positioned(
++                  right: 4,
++                  bottom: 4,
++                  child: GestureDetector(
++                    onTapUp: (details) =>
++                        _openPictureMenu(details.globalPosition),
++                    child: const CircleAvatar(
++                      radius: 15,
++                      backgroundColor: Colors.black87,
++                      child: Icon(
++                        Icons.photo_camera_outlined,
++                        size: 16,
++                        color: Colors.white,
++                      ),
++                    ),
++                  ),
++                ),
+             ],
+-            const SizedBox(height: 16),
+-            Wrap(
+-              alignment: WrapAlignment.center,
+-              spacing: 8,
+-              runSpacing: 8,
+-              children: _buildActions(compact: true),
++          ),
++          const SizedBox(height: 10),
++          Text(
++            name,
++            maxLines: 1,
++            overflow: TextOverflow.ellipsis,
++            style: TextStyle(
++              color: selected ? Colors.white : Colors.white70,
++              fontSize: 15,
++              fontWeight: selected ? FontWeight.w700 : FontWeight.w400,
++            ),
++          ),
++          if (showServer)
++            Text(
++              account.server.name,
++              maxLines: 1,
++              overflow: TextOverflow.ellipsis,
++              style: const TextStyle(color: Colors.white38, fontSize: 11),
++            ),
++        ],
++      ),
++    );
++  }
++
++  Widget _addTile(double size) {
++    return GestureDetector(
++      onTap: _busy || _pictureBusy ? null : _addUser,
++      child: SizedBox(
++        width: size,
++        child: Column(
++          mainAxisSize: MainAxisSize.min,
++          children: [
++            Container(
++              width: size,
++              height: size,
++              decoration: BoxDecoration(
++                borderRadius: BorderRadius.circular(20),
++                border: Border.all(color: Colors.white24, width: 2),
++              ),
++              child: const Icon(Icons.add, size: 36, color: Colors.white54),
++            ),
++            const SizedBox(height: 10),
++            const Text(
++              'Ajouter',
++              style: TextStyle(color: Colors.white54, fontSize: 15),
+             ),
+           ],
+         ),
 diff --git a/pubspec.yaml b/pubspec.yaml
 index eb6b540..1c6fe90 100644
 --- a/pubspec.yaml
