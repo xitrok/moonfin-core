@@ -7817,7 +7817,7 @@ index 2a15623..b61bcec 100644
      }
    }
 diff --git a/lib/ui/screens/home/home_screen.dart b/lib/ui/screens/home/home_screen.dart
-index ce6dd2c..09e589f 100644
+index ce6dd2c..8605416 100644
 --- a/lib/ui/screens/home/home_screen.dart
 +++ b/lib/ui/screens/home/home_screen.dart
 @@ -30,6 +30,8 @@ import '../../../data/repositories/tmdb_repository.dart';
@@ -8049,7 +8049,7 @@ index ce6dd2c..09e589f 100644
      if (_homeContentHasRealFocus()) return false;
      if (event.logicalKey.isBackKey) return false;
  
-@@ -5060,6 +5177,612 @@ class HomeRowListState extends State<HomeRowList>
+@@ -5060,6 +5177,628 @@ class HomeRowListState extends State<HomeRowList>
      );
    }
  
@@ -8130,6 +8130,14 @@ index ce6dd2c..09e589f 100644
 +      for (final section in const ['films', 'series']) {
 +        if (!mounted) return;
 +        await (_autoSections[section] ??= _loadAutoSections(source, section));
++      }
++      // Les cartes aussi, l'une après l'autre. Trop lourd pour la télé.
++      if (PlatformDetection.isTV) return;
++      for (final platform in platformCards) {
++        if (!mounted) return;
++        try {
++          await _platformContent(source, source.rows, platform.match);
++        } catch (_) {}
 +      }
 +    });
 +  }
@@ -8293,27 +8301,17 @@ index ce6dd2c..09e589f 100644
 +    );
 +  }
 +
-+  /// Tes rangées « Netflix/… » ; sans elles, les titres populaires.
-+  void _openPlatform(
++  /// Ce que montre la page de [match], gardé 10 minutes.
++  Future<_PlatformContent> _platformContent(
++    HomeViewModel source,
 +    List<HomeRow> rows,
-+    AppLocalizations l10n,
-+    String name,
 +    String match,
 +  ) {
-+    final source = widget.viewModel;
-+    if (source is! HomeViewModel) return;
 +    const charts = {
 +      'netflix': 'provider_netflix',
 +      'apple': 'provider_apple_tv',
 +      'disney': 'provider_disney_plus',
 +      'prime': 'provider_prime_video',
-+    };
-+    const colors = {
-+      'netflix': Color(0xFF2A0D11),
-+      'apple': Color(0xFF1D1D21),
-+      'disney': Color(0xFF0D1843),
-+      'canal': Color(0xFF17161B),
-+      'prime': Color(0xFF0B2238),
 +    };
 +    Future<List<AggregatedItem>> popular() async {
 +      final chart = charts[match];
@@ -8329,9 +8327,8 @@ index ce6dd2c..09e589f 100644
 +    final recent =
 +        kept != null &&
 +        DateTime.now().difference(kept.$1) < const Duration(minutes: 10);
-+    final chartItems = recent
-+        ? kept.$2.then((content) => content.popular)
-+        : popular();
++    if (recent) return kept.$2;
++    final chartItems = popular();
 +    Future<_PlatformContent> content() async {
 +      final trending = source.weeklyTrending();
 +      final charted = source.justWatchItems(match);
@@ -8352,18 +8349,37 @@ index ce6dd2c..09e589f 100644
 +      );
 +    }
 +
-+    final future = recent ? kept.$2 : content();
-+    if (!recent) {
-+      _platformContents[match] = (DateTime.now(), future);
-+      // Une page vide ou en erreur n'est pas gardée.
-+      unawaited(
-+        future.then<void>((c) {
-+          if (c.popular.isEmpty && c.owned.isEmpty && c.charted.isEmpty) {
-+            _platformContents.remove(match);
-+          }
-+        }, onError: (Object _) => _platformContents.remove(match)),
-+      );
-+    }
++    final future = content();
++    _platformContents[match] = (DateTime.now(), future);
++    // Une page vide ou en erreur n'est pas gardée.
++    unawaited(
++      future.then<void>((c) {
++        if (c.popular.isEmpty && c.owned.isEmpty && c.charted.isEmpty) {
++          _platformContents.remove(match);
++        }
++      }, onError: (Object _) => _platformContents.remove(match)),
++    );
++    return future;
++  }
++
++  /// Tes rangées « Netflix/… » ; sans elles, les titres populaires.
++  void _openPlatform(
++    List<HomeRow> rows,
++    AppLocalizations l10n,
++    String name,
++    String match,
++  ) {
++    final source = widget.viewModel;
++    if (source is! HomeViewModel) return;
++    const colors = {
++      'netflix': Color(0xFF2A0D11),
++      'apple': Color(0xFF1D1D21),
++      'disney': Color(0xFF0D1843),
++      'canal': Color(0xFF17161B),
++      'prime': Color(0xFF0B2238),
++    };
++    final future = _platformContent(source, rows, match);
++    final chartItems = future.then((content) => content.popular);
 +    _finishSharedPreview(releaseResources: true);
 +    showModalBottomSheet<void>(
 +      context: context,
@@ -8662,7 +8678,7 @@ index ce6dd2c..09e589f 100644
    String _localizedRowTitle(HomeRow row, AppLocalizations l10n) {
      final merge = widget.prefs.effectiveMergeContinueWatchingNextUp;
      return localizeHomeRowTitle(
-@@ -5095,6 +5818,7 @@ class HomeRowListState extends State<HomeRowList>
+@@ -5095,6 +5834,7 @@ class HomeRowListState extends State<HomeRowList>
        } catch (_) {}
        final source = rowConfig['source'] as String? ?? 'imdb';
        final type = rowConfig['type'] as String? ?? 'user_list';
@@ -8670,7 +8686,7 @@ index ce6dd2c..09e589f 100644
        final sourceLabel = switch (source) {
          'imdb' => 'IMDb',
          'tmdb' => 'TMDB',
-@@ -5196,8 +5920,148 @@ class HomeRowListState extends State<HomeRowList>
+@@ -5196,8 +5936,148 @@ class HomeRowListState extends State<HomeRowList>
      );
    }
  
@@ -8819,7 +8835,7 @@ index ce6dd2c..09e589f 100644
      final list = _buildRows(context);
      final topBar = widget.topBar;
      if (topBar == null) return list;
-@@ -5485,6 +6349,7 @@ class HomeRowListState extends State<HomeRowList>
+@@ -5485,6 +6365,7 @@ class HomeRowListState extends State<HomeRowList>
                    ),
                    itemBuilder: (context, index) {
                      if (includeMediaBar && index == 0) {
@@ -8827,7 +8843,7 @@ index ce6dd2c..09e589f 100644
                        return ValueListenableBuilder<bool>(
                          valueListenable: _mediaBarVisibleNotifier,
                          builder: (context, mediaBarVisible, _) {
-@@ -5600,7 +6465,8 @@ class HomeRowListState extends State<HomeRowList>
+@@ -5600,7 +6481,8 @@ class HomeRowListState extends State<HomeRowList>
                      if (reuseRows &&
                          kept != null &&
                          identical(kept.row, row) &&
@@ -8837,7 +8853,7 @@ index ce6dd2c..09e589f 100644
                        return kept.widget;
                      }
                      final l10n = AppLocalizations.of(context);
-@@ -5642,6 +6508,38 @@ class HomeRowListState extends State<HomeRowList>
+@@ -5642,6 +6524,38 @@ class HomeRowListState extends State<HomeRowList>
                          posterSize: posterSize,
                          rowIndex: rowIndex,
                        );
@@ -8876,7 +8892,7 @@ index ce6dd2c..09e589f 100644
                      } else {
                        rowChild = _buildMediaRow(
                          row: row,
-@@ -5657,18 +6555,36 @@ class HomeRowListState extends State<HomeRowList>
+@@ -5657,18 +6571,36 @@ class HomeRowListState extends State<HomeRowList>
                      }
  
                      final contentHeight = _rowContentHeight(row, posterSize, prefs);
@@ -8915,7 +8931,7 @@ index ce6dd2c..09e589f 100644
                      final shownRowChild = rowsFadeForTrailer
                          ? ListenableBuilder(
                              listenable:
-@@ -6481,7 +7397,8 @@ class HomeRowListState extends State<HomeRowList>
+@@ -6481,7 +7413,8 @@ class HomeRowListState extends State<HomeRowList>
              item,
              widget.prefs.resolveMediaPreviewMode(),
            );
@@ -8925,7 +8941,7 @@ index ce6dd2c..09e589f 100644
              _schedulePreview(item, delay: _previewStartDelay, rowIndex: rowIndex);
            } else {
              _finishSharedPreview();
-@@ -6854,7 +7771,8 @@ class HomeRowListState extends State<HomeRowList>
+@@ -6854,7 +7787,8 @@ class HomeRowListState extends State<HomeRowList>
                            _primeV2FocusedRatings(item);
                          }
                        }
@@ -10042,10 +10058,10 @@ index 97b83c1..657d59d 100644
    if (isMediaType) {
 diff --git a/lib/ui/widgets/platform_page.dart b/lib/ui/widgets/platform_page.dart
 new file mode 100644
-index 0000000..dd63398
+index 0000000..3abe998
 --- /dev/null
 +++ b/lib/ui/widgets/platform_page.dart
-@@ -0,0 +1,471 @@
+@@ -0,0 +1,472 @@
 +import 'package:flutter/material.dart';
 +
 +import '../../data/models/aggregated_item.dart';
@@ -10166,14 +10182,8 @@ index 0000000..dd63398
 +                ),
 +              ),
 +            ),
-+            if (loading)
-+              const Padding(
-+                padding: EdgeInsets.all(48),
-+                child: Center(
-+                  child: CircularProgressIndicator(color: Colors.white),
-+                ),
-+              )
-+            else if (unique.isEmpty)
++            // Ce qui est prêt s'affiche tout de suite, le reste arrive dessous.
++            if (!loading && unique.isEmpty)
 +              Padding(
 +                padding: const EdgeInsets.all(24),
 +                child: Text(
@@ -10198,6 +10208,13 @@ index 0000000..dd63398
 +                        onOpen: onTap,
 +                      ),
 +              ).rows(),
++            if (loading)
++              const Padding(
++                padding: EdgeInsets.all(48),
++                child: Center(
++                  child: CircularProgressIndicator(color: Colors.white),
++                ),
++              )
 +          ],
 +        ),
 +      ),
