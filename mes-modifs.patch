@@ -7045,7 +7045,7 @@ literal 0
 HcmV?d00001
 
 diff --git a/ios/Runner/AppDelegate.swift b/ios/Runner/AppDelegate.swift
-index 71e1226..eb8751e 100644
+index 71e1226..30078ab 100644
 --- a/ios/Runner/AppDelegate.swift
 +++ b/ios/Runner/AppDelegate.swift
 @@ -186,6 +186,8 @@ private final class NativeAirPlayEventStreamHandler: NSObject, FlutterStreamHand
@@ -7083,8 +7083,50 @@ index 71e1226..eb8751e 100644
    }
  
    private func completePendingCastIfPossible(for session: GCKSession) {
+@@ -1458,7 +1463,13 @@ private final class NativeAirPlayEventStreamHandler: NSObject, FlutterStreamHand
+     )
+   }
+ 
+-  fileprivate func emitGoogleCastEvent(state: String, message: String? = nil, positionTicks: Int64? = nil) {
++  fileprivate func emitGoogleCastEvent(
++    state: String,
++    message: String? = nil,
++    positionTicks: Int64? = nil,
++    finished: Bool = false,
++    contentUrl: String? = nil
++  ) {
+     var event: [String: Any] = [
+       "kind": "googleCast",
+       "state": state,
+@@ -1470,6 +1481,12 @@ private final class NativeAirPlayEventStreamHandler: NSObject, FlutterStreamHand
+     if let positionTicks, positionTicks > 0 {
+       event["positionTicks"] = positionTicks
+     }
++    if finished {
++      event["finished"] = true
++    }
++    if let contentUrl {
++      event["contentUrl"] = contentUrl
++    }
+ 
+     castEventSink?(event)
+   }
+@@ -1510,7 +1527,12 @@ private final class NativeAirPlayEventStreamHandler: NSObject, FlutterStreamHand
+     }
+ 
+     let positionTicks = Int64(remoteClient.approximateStreamPosition() * 10_000_000)
+-    emitGoogleCastEvent(state: state, positionTicks: positionTicks)
++    emitGoogleCastEvent(
++      state: state,
++      positionTicks: positionTicks,
++      finished: status.playerState == .idle && status.idleReason == .finished,
++      contentUrl: status.mediaInformation?.contentURL?.absoluteString
++    )
+   }
+ 
+   fileprivate func currentCastSession() -> GCKCastSession? {
 diff --git a/lib/data/services/cast/cast_service.dart b/lib/data/services/cast/cast_service.dart
-index 06ad96e..7c46ef6 100644
+index 06ad96e..1d8d6ca 100644
 --- a/lib/data/services/cast/cast_service.dart
 +++ b/lib/data/services/cast/cast_service.dart
 @@ -1,8 +1,10 @@
@@ -7098,7 +7140,29 @@ index 06ad96e..7c46ef6 100644
  
  import '../../models/aggregated_item.dart';
  import '../log_service.dart';
-@@ -85,6 +87,65 @@ class CastService {
+@@ -10,6 +12,7 @@ import 'cast_provider.dart';
+ import 'cast_session_reporter.dart';
+ import 'cast_target.dart';
+ import 'cast_transport_controls.dart';
++import 'chromecast_progress.dart';
+ import 'native_airplay_channel.dart';
+ import 'native_cast_channel.dart';
+ import 'native_dlna_channel.dart';
+@@ -57,6 +60,13 @@ class CastService {
+   })  : _nativeCast = nativeCast,
+         _nativeDlna = nativeDlna {
+     if (nativeCast != null) {
++      ChromecastProgress.instance
++        ..onPosition = (ticks) {
++          if (activeKindNotifier.value == CastTargetKind.googleCast) {
++            remotePositionNotifier.value = ticks;
++          }
++        }
++        ..load();
+       _nativeEventSubscriptions.add(
+         nativeCast.googleCastEventStream().listen(
+           (e) => _handleNativeEvent(e, 'googleCast', CastTargetKind.googleCast),
+@@ -85,6 +95,65 @@ class CastService {
      }
    }
  
@@ -7164,18 +7228,36 @@ index 06ad96e..7c46ef6 100644
    void _handleNativeEvent(
      Map<String, dynamic> event,
      String expectedKind,
-@@ -100,8 +161,10 @@ class CastService {
+@@ -100,8 +169,13 @@ class CastService {
          if (castKind == CastTargetKind.googleCast || castKind == CastTargetKind.dlna) {
            _refreshVolume(castKind);
          }
 +        if (castKind == CastTargetKind.googleCast) unawaited(_restoreCast());
        case 'disconnected':
          if (activeKindNotifier.value == castKind) {
-+          if (castKind == CastTargetKind.googleCast) unawaited(_forgetCast());
++          if (castKind == CastTargetKind.googleCast) {
++            unawaited(_forgetCast());
++            ChromecastProgress.instance.disconnected();
++          }
            _castSessionId++;
            _appliedPollSeq = 0;
            activeKindNotifier.value = null;
-@@ -288,7 +351,12 @@ class CastService {
+@@ -114,6 +188,14 @@ class CastService {
+       case 'playing' || 'paused' || 'buffering' || 'idle':
+         remoteStateNotifier.value = state;
+         remotePositionNotifier.value = (event['positionTicks'] as int?) ?? 0;
++        if (castKind == CastTargetKind.googleCast) {
++          ChromecastProgress.instance.event(
++            state!,
++            remotePositionNotifier.value,
++            finished: event['finished'] == true,
++            url: event['contentUrl'] as String?,
++          );
++        }
+       case 'error':
+         castDiag(
+           'receiver error (${castKind.name}): '
+@@ -288,7 +370,12 @@ class CastService {
        orElse: () => throw StateError('No cast provider found for target'),
      );
      castDiag('playToTarget ${target.kind.name} "${target.title}" $selection');
@@ -7189,7 +7271,7 @@ index 06ad96e..7c46ef6 100644
  
      _castSessionId++;
      _appliedPollSeq = 0;
-@@ -299,6 +367,9 @@ class CastService {
+@@ -299,6 +386,9 @@ class CastService {
      remotePositionNotifier.value = selection.startPositionTicks ?? 0;
      remoteVolumeNotifier.value = null;
      remoteErrorNotifier.value = null;
@@ -7199,19 +7281,399 @@ index 06ad96e..7c46ef6 100644
      _startRemotePolling(target.kind);
  
      final playback = provider is CastServerPlaybackSource
-@@ -371,6 +442,7 @@ class CastService {
+@@ -371,6 +461,10 @@ class CastService {
    Future<void> stop(CastTargetKind kind) async {
      final provider = _controlProviderForKind(kind);
      await provider.stop(kind);
-+    if (kind == CastTargetKind.googleCast) unawaited(_forgetCast());
++    if (kind == CastTargetKind.googleCast) {
++      unawaited(_forgetCast());
++      ChromecastProgress.instance.stopped();
++    }
      if (activeKindNotifier.value == kind) {
        _castSessionId++;
        _appliedPollSeq = 0;
+diff --git a/lib/data/services/cast/chromecast_progress.dart b/lib/data/services/cast/chromecast_progress.dart
+new file mode 100644
+index 0000000..0686cbb
+--- /dev/null
++++ b/lib/data/services/cast/chromecast_progress.dart
+@@ -0,0 +1,363 @@
++import 'dart:async';
++import 'dart:convert';
++import 'dart:math' as math;
++
++import 'package:get_it/get_it.dart';
++import 'package:server_core/server_core.dart';
++import 'package:shared_preferences/shared_preferences.dart';
++
++import '../media_server_client_factory.dart';
++import '../user_data_sync.dart';
++
++/// Un titre envoyé au Chromecast.
++class ChromecastTitle {
++  const ChromecastTitle({
++    required this.itemId,
++    required this.serverId,
++    required this.url,
++    required this.runtimeTicks,
++    this.mediaSourceId,
++    this.playSessionId,
++  });
++
++  final String itemId;
++  final String serverId;
++  final String url;
++  final int runtimeTicks;
++  final String? mediaSourceId;
++  final String? playSessionId;
++
++  Map<String, dynamic> toJson() => {
++    'itemId': itemId,
++    'serverId': serverId,
++    'url': url,
++    'runtimeTicks': runtimeTicks,
++    'mediaSourceId': mediaSourceId,
++    'playSessionId': playSessionId,
++  };
++
++  static ChromecastTitle fromJson(Map<String, dynamic> json) => ChromecastTitle(
++    itemId: json['itemId'] as String,
++    serverId: json['serverId'] as String,
++    url: json['url'] as String,
++    runtimeTicks: json['runtimeTicks'] as int,
++    mediaSourceId: json['mediaSourceId'] as String?,
++    playSessionId: json['playSessionId'] as String?,
++  );
++}
++
++/// Dit au serveur Jellyfin où en est la lecture sur le Chromecast, qui ne le
++/// fait pas lui-même : sans ça, un épisode diffusé n'est jamais compté.
++///
++/// L'iPhone endort l'app quand il est verrouillé. La position est donc
++/// calculée avec l'heure, puis corrigée dès que le Chromecast répond, et tout
++/// est gardé sur l'appareil au cas où l'app serait fermée.
++class ChromecastProgress {
++  ChromecastProgress._();
++  static final instance = ChromecastProgress._();
++
++  static const _key = 'xitrok_cast_progress';
++  static const _interval = Duration(seconds: 10);
++
++  /// Prévient de la position calculée, pour faire avancer la barre.
++  void Function(int ticks)? onPosition;
++
++  List<ChromecastTitle> _titles = const [];
++  int _index = 0;
++  String _userId = '';
++  int _ticks = 0;
++  DateTime _at = DateTime.now();
++  bool _playing = false;
++  bool _played = false;
++  bool _heard = false;
++  DateTime _lastTick = DateTime.now();
++  Timer? _timer;
++  Timer? _restoreTimer;
++  Future<void> _chain = Future.value();
++  bool _loaded = false;
++
++  bool get _active => _index < _titles.length;
++  ChromecastTitle get _title => _titles[_index];
++
++  /// Un à la fois, dans l'ordre où ça arrive.
++  void _run(Future<void> Function() action) {
++    _chain = _chain.then((_) => action()).catchError((Object _) {});
++  }
++
++  int _estimate() {
++    if (!_playing) return _ticks;
++    final elapsed = DateTime.now().difference(_at);
++    final ticks = _ticks + math.max(0, elapsed.inMicroseconds) * 10;
++    final runtime = _title.runtimeTicks;
++    return runtime > 0 ? math.min(ticks, runtime) : ticks;
++  }
++
++  bool _isOver(int ticks) =>
++      _title.runtimeTicks > 0 && ticks >= _title.runtimeTicks * 0.95;
++
++  /// Au lancement de l'app : reprend une diffusion laissée en cours.
++  void load() {
++    if (_loaded) return;
++    _loaded = true;
++    _run(() async {
++      final raw = (await SharedPreferences.getInstance()).getString(_key);
++      if (raw == null || _active) return;
++      final data = jsonDecode(raw) as Map<String, dynamic>;
++      _titles = [
++        for (final title in data['titles'] as List)
++          ChromecastTitle.fromJson((title as Map).cast<String, dynamic>()),
++      ];
++      _index = data['index'] as int;
++      _userId = data['userId'] as String;
++      _ticks = data['ticks'] as int;
++      _at = DateTime.fromMillisecondsSinceEpoch(data['at'] as int);
++      _playing = data['playing'] as bool;
++      _played = true;
++      _heard = false;
++      // Le Chromecast a un moment pour répondre. Sinon, la diffusion s'est
++      // terminée pendant que l'app était fermée.
++      _restoreTimer = Timer(const Duration(seconds: 45), () {
++        if (!_heard) disconnected();
++      });
++    });
++  }
++
++  /// Une nouvelle diffusion est lancée.
++  void start(String userId, List<ChromecastTitle> titles, int startTicks) {
++    _run(() async {
++      if (_active && _played) await _leave();
++      _restoreTimer?.cancel();
++      _titles = titles;
++      _index = 0;
++      _userId = userId;
++      _ticks = startTicks;
++      _at = DateTime.now();
++      _playing = false;
++      _played = false;
++      _heard = true;
++      _startTimer();
++    });
++  }
++
++  /// Le Chromecast dit ce qu'il fait.
++  void event(String state, int ticks, {bool finished = false, String? url}) {
++    _run(() async {
++      if (!_active) return;
++      if (url != null && url.isNotEmpty) {
++        final index = _titles.indexWhere((title) => title.url == url);
++        if (index < 0) return;
++        if (index > _index) {
++          // La file est passée à la suite : ce qui précède a été lu.
++          for (; _index < index; _index++) {
++            unawaited(_sendFinished(_title));
++          }
++          _ticks = 0;
++          _playing = false;
++          _played = false;
++        }
++      }
++      if (state == 'idle') {
++        if (!_played) return;
++        _heard = true;
++        final position = _estimate();
++        // Entre deux titres d'une file, la suite arrive juste après.
++        if (finished && _index + 1 < _titles.length) return;
++        if (finished || _isOver(position)) {
++          await _finish();
++        } else {
++          await _stop(position);
++        }
++        return;
++      }
++      _heard = true;
++      final starting = state == 'playing' && !_played;
++      // Pendant le chargement, il annonce 0 avant d'aller au bon endroit.
++      if (_played || starting || ticks > 0) _ticks = ticks;
++      _at = DateTime.now();
++      _playing = state == 'playing';
++      if (starting) {
++        _played = true;
++        await _try((client, title) => client.playbackApi.reportPlaybackStart(
++          PlaybackStartReport(
++            itemId: title.itemId,
++            mediaSourceId: title.mediaSourceId,
++            playSessionId: title.playSessionId,
++            positionTicks: _ticks,
++          ).toJson(),
++        ));
++      }
++      _startTimer();
++      if (_played) await _save();
++    });
++  }
++
++  /// Arrêté depuis l'app.
++  void stopped() {
++    _run(() async {
++      if (!_active) return;
++      if (!_played) return _forget();
++      final position = _estimate();
++      _isOver(position) ? await _finish() : await _stop(position);
++    });
++  }
++
++  /// La connexion au Chromecast est perdue, mais il lit peut-être encore.
++  void disconnected() {
++    _run(() async {
++      if (!_active) return;
++      if (!_played) return _forget();
++      _isOver(_estimate()) ? await _finish() : await _leave();
++    });
++  }
++
++  void _startTimer() {
++    _lastTick = DateTime.now();
++    _timer ??= Timer.periodic(_interval, (_) => _run(_tick));
++  }
++
++  Future<void> _tick() async {
++    final now = DateTime.now();
++    final slept = now.difference(_lastTick) > _interval * 3;
++    _lastTick = now;
++    // Au réveil de l'app, le Chromecast a le temps de dire où il en est.
++    if (slept || !_active || !_played) return;
++    _ticks = _estimate();
++    _at = now;
++    onPosition?.call(_ticks);
++    await _save();
++    await _sendProgress();
++  }
++
++  Future<void> _sendProgress() => _try(
++    (client, title) => client.playbackApi.reportPlaybackProgress(
++      PlaybackProgressReport(
++        itemId: title.itemId,
++        mediaSourceId: title.mediaSourceId,
++        playSessionId: title.playSessionId,
++        positionTicks: _ticks,
++        isPaused: !_playing,
++      ).toJson(),
++    ),
++  );
++
++  Future<void> _stop(int position) async {
++    _ticks = position;
++    _playing = false;
++    await _try((client, title) => client.playbackApi.reportPlaybackStopped(
++      PlaybackStopReport(
++        itemId: title.itemId,
++        mediaSourceId: title.mediaSourceId,
++        playSessionId: title.playSessionId,
++        positionTicks: position,
++      ).toJson(),
++    ));
++    await _forget();
++  }
++
++  /// Garde la dernière position sûre, sans arrêter la vidéo côté serveur.
++  Future<void> _leave() async {
++    _playing = false;
++    await _sendProgress();
++    await _forget();
++  }
++
++  Future<void> _finish() async {
++    final title = _title;
++    _ticks = title.runtimeTicks;
++    _playing = false;
++    await _save();
++    _clear();
++    unawaited(
++      _sendFinished(title).then((sent) async {
++        if (sent && !_active) await _erase();
++      }),
++    );
++  }
++
++  /// Marque [title] comme vu. Au réveil, Tailscale n'est pas toujours prêt :
++  /// plusieurs essais.
++  Future<bool> _sendFinished(ChromecastTitle title) async {
++    for (var attempt = 0; attempt < 6; attempt++) {
++      if (attempt > 0) await Future<void>.delayed(const Duration(seconds: 10));
++      try {
++        final client = _clientFor(title);
++        if (client == null) continue;
++        await client.playbackApi.reportPlaybackStopped(
++          PlaybackStopReport(
++            itemId: title.itemId,
++            mediaSourceId: title.mediaSourceId,
++            playSessionId: title.playSessionId,
++            positionTicks: title.runtimeTicks,
++          ).toJson(),
++        );
++        userDataSync.publish(title.itemId, {
++          'Played': true,
++          'PlaybackPositionTicks': 0,
++          'PlayedPercentage': null,
++        });
++        return true;
++      } catch (_) {}
++    }
++    return false;
++  }
++
++  /// Le serveur, seulement si c'est encore le même profil.
++  MediaServerClient? _clientFor(ChromecastTitle title) {
++    final client =
++        GetIt.instance<MediaServerClientFactory>().getClientIfExists(
++          title.serverId,
++        ) ??
++        GetIt.instance<MediaServerClient>();
++    return client.userId == _userId ? client : null;
++  }
++
++  Future<void> _try(
++    Future<void> Function(MediaServerClient client, ChromecastTitle title) send,
++  ) async {
++    try {
++      final title = _title;
++      final client = _clientFor(title);
++      if (client == null) return;
++      await send(client, title).timeout(const Duration(seconds: 8));
++    } catch (_) {
++      // Le prochain envoi rattrape celui-ci.
++    }
++  }
++
++  Future<void> _save() async {
++    try {
++      await (await SharedPreferences.getInstance()).setString(
++        _key,
++        jsonEncode({
++          'titles': [for (final title in _titles) title.toJson()],
++          'index': _index,
++          'userId': _userId,
++          'ticks': _ticks,
++          'at': _at.millisecondsSinceEpoch,
++          'playing': _playing,
++        }),
++      );
++    } catch (_) {}
++  }
++
++  void _clear() {
++    _timer?.cancel();
++    _timer = null;
++    _restoreTimer?.cancel();
++    _titles = const [];
++    _index = 0;
++    _played = false;
++    _playing = false;
++  }
++
++  Future<void> _forget() async {
++    _clear();
++    await _erase();
++  }
++
++  Future<void> _erase() async {
++    try {
++      await (await SharedPreferences.getInstance()).remove(_key);
++    } catch (_) {}
++  }
++}
 diff --git a/lib/data/services/cast/google_cast_provider.dart b/lib/data/services/cast/google_cast_provider.dart
-index baff93c..354ce15 100644
+index baff93c..19dd7a5 100644
 --- a/lib/data/services/cast/google_cast_provider.dart
 +++ b/lib/data/services/cast/google_cast_provider.dart
-@@ -39,13 +39,12 @@ class GoogleCastProvider
+@@ -16,6 +16,7 @@ import 'cast_provider.dart';
+ import 'cast_session_reporter.dart';
+ import 'cast_target.dart';
+ import 'cast_transport_controls.dart';
++import 'chromecast_progress.dart';
+ import 'native_cast_channel.dart';
+ import 'playback_selection.dart';
+ import 'receiver_device_profiles.dart';
+@@ -39,13 +40,12 @@ class GoogleCastProvider
      return playback;
    }
  
@@ -7228,6 +7690,45 @@ index baff93c..354ce15 100644
      );
    }
  
+@@ -173,6 +173,7 @@ class GoogleCastProvider
+         ? <AggregatedItem>[item]
+         : queueItems;
+     final queuePayload = <Map<String, dynamic>>[];
++    final titles = <ChromecastTitle>[];
+     for (final entry in effectiveQueueItems) {
+       final entryResolution = entry.id == item.id
+           ? resolution
+@@ -183,6 +184,16 @@ class GoogleCastProvider
+                 startPositionTicks: null,
+               ),
+             );
++      titles.add(
++        ChromecastTitle(
++          itemId: entry.id,
++          serverId: entry.serverId,
++          url: entryResolution.streamUrl,
++          runtimeTicks: entry.runTimeTicks ?? 0,
++          mediaSourceId: entryResolution.mediaSourceId,
++          playSessionId: entryResolution.playSessionId,
++        ),
++      );
+       final posterUrl = _posterUrlFor(client, entry);
+       queuePayload.add(
+         <String, dynamic>{
+@@ -200,6 +211,13 @@ class GoogleCastProvider
+       'loading on ${target.id}: $contentType, '
+       'queue=${queuePayload.length}',
+     );
++    if (client.serverType == ServerType.jellyfin) {
++      ChromecastProgress.instance.start(
++        client.userId ?? '',
++        titles,
++        selection.startPositionTicks ?? 0,
++      );
++    }
+     try {
+       await _native.startGoogleCastSession(
+         targetId: target.id,
 diff --git a/lib/data/services/home_transfer.dart b/lib/data/services/home_transfer.dart
 new file mode 100644
 index 0000000..d1354ed
