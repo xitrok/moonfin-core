@@ -7044,6 +7044,190 @@ cs>R;_0n;C^bqotJrvLx|07*qoM6N<$g8!LB;{X5v
 literal 0
 HcmV?d00001
 
+diff --git a/ios/Runner/AppDelegate.swift b/ios/Runner/AppDelegate.swift
+index 71e1226..eb8751e 100644
+--- a/ios/Runner/AppDelegate.swift
++++ b/ios/Runner/AppDelegate.swift
+@@ -186,6 +186,8 @@ private final class NativeAirPlayEventStreamHandler: NSObject, FlutterStreamHand
+     if castWasActive {
+       configureGoogleCast()
+       castWasActive = currentCastSession() != nil
++      // Sans recherche, le Chromecast n'est pas retrouvé au redémarrage.
++      GCKCastContext.sharedInstance().discoveryManager.startDiscovery()
+     }
+     startEngineIfNeeded()
+     registerBackgroundRefresh()
+@@ -1381,6 +1383,7 @@ private final class NativeAirPlayEventStreamHandler: NSObject, FlutterStreamHand
+       emitCurrentGoogleCastStatus(from: castSession.remoteMediaClient)
+     }
+     emitGoogleCastEvent(state: "connected")
++    emitCurrentGoogleCastStatus()
+     completePendingCastIfPossible(for: session)
+   }
+ 
+@@ -1395,6 +1398,7 @@ private final class NativeAirPlayEventStreamHandler: NSObject, FlutterStreamHand
+   func sessionManager(_ sessionManager: GCKSessionManager, didFailToResumeSessionWithError error: Error) {
+     castWasActive = false
+     emitGoogleCastEvent(state: "error", message: error.localizedDescription)
++    emitGoogleCastEvent(state: "disconnected")
+     completePendingCastWithError(
+       code: "CAST_RESUME_FAILED",
+       message: "Failed to resume Google Cast session: \(error.localizedDescription)"
+@@ -1413,7 +1417,8 @@ private final class NativeAirPlayEventStreamHandler: NSObject, FlutterStreamHand
+     if let castSession = session as? GCKCastSession {
+       castSession.remoteMediaClient?.remove(self)
+     }
+-    emitGoogleCastEvent(state: "disconnected")
++    // La télé continue : la barre reste, et la session reprend au retour.
++    emitGoogleCastEvent(state: "suspended")
+   }
+ 
+   private func completePendingCastIfPossible(for session: GCKSession) {
+diff --git a/lib/data/services/cast/cast_service.dart b/lib/data/services/cast/cast_service.dart
+index 06ad96e..7c46ef6 100644
+--- a/lib/data/services/cast/cast_service.dart
++++ b/lib/data/services/cast/cast_service.dart
+@@ -1,8 +1,10 @@
+ import 'dart:async';
++import 'dart:convert';
+ 
+ import 'package:flutter/foundation.dart';
+ import 'package:logger/logger.dart';
+ import 'package:playback_core/playback_core.dart' show TransportAction;
++import 'package:shared_preferences/shared_preferences.dart';
+ 
+ import '../../models/aggregated_item.dart';
+ import '../log_service.dart';
+@@ -85,6 +87,65 @@ class CastService {
+     }
+   }
+ 
++  // Le dernier titre diffusé, gardé sur l'appareil : si l'app est fermée puis
++  // rouverte, le Chromecast se reconnecte mais ne dit pas quel titre il lit.
++  static const _savedCastKey = 'xitrok_last_cast';
++  static const _savedCastMaxAge = Duration(hours: 12);
++  bool _startingCast = false;
++
++  Future<void> _saveCast(CastTarget target, AggregatedItem item) async {
++    try {
++      final prefs = await SharedPreferences.getInstance();
++      await prefs.setString(
++        _savedCastKey,
++        jsonEncode({
++          'savedAt': DateTime.now().millisecondsSinceEpoch,
++          'targetId': target.id,
++          'targetTitle': target.title,
++          'id': item.id,
++          'serverId': item.serverId,
++          'rawData': item.rawData,
++        }),
++      );
++    } catch (_) {}
++  }
++
++  Future<void> _forgetCast() async {
++    try {
++      await (await SharedPreferences.getInstance()).remove(_savedCastKey);
++    } catch (_) {}
++  }
++
++  /// Remet la barre après un redémarrage de l'app.
++  Future<void> _restoreCast() async {
++    if (_startingCast || castItemNotifier.value != null) return;
++    try {
++      final raw = (await SharedPreferences.getInstance()).getString(
++        _savedCastKey,
++      );
++      if (raw == null) return;
++      final data = jsonDecode(raw) as Map<String, dynamic>;
++      final age =
++          DateTime.now().millisecondsSinceEpoch - (data['savedAt'] as int);
++      if (age < 0 || age > _savedCastMaxAge.inMilliseconds) return;
++      if (_startingCast ||
++          castItemNotifier.value != null ||
++          activeKindNotifier.value != CastTargetKind.googleCast) {
++        return;
++      }
++      activeTargetNotifier.value = CastTarget(
++        id: data['targetId'] as String,
++        kind: CastTargetKind.googleCast,
++        title: data['targetTitle'] as String,
++      );
++      castItemNotifier.value = AggregatedItem(
++        id: data['id'] as String,
++        serverId: data['serverId'] as String,
++        rawData: (data['rawData'] as Map).cast<String, dynamic>(),
++      );
++    } catch (_) {}
++  }
++
+   void _handleNativeEvent(
+     Map<String, dynamic> event,
+     String expectedKind,
+@@ -100,8 +161,10 @@ class CastService {
+         if (castKind == CastTargetKind.googleCast || castKind == CastTargetKind.dlna) {
+           _refreshVolume(castKind);
+         }
++        if (castKind == CastTargetKind.googleCast) unawaited(_restoreCast());
+       case 'disconnected':
+         if (activeKindNotifier.value == castKind) {
++          if (castKind == CastTargetKind.googleCast) unawaited(_forgetCast());
+           _castSessionId++;
+           _appliedPollSeq = 0;
+           activeKindNotifier.value = null;
+@@ -288,7 +351,12 @@ class CastService {
+       orElse: () => throw StateError('No cast provider found for target'),
+     );
+     castDiag('playToTarget ${target.kind.name} "${target.title}" $selection');
+-    await provider.playToTarget(target, selection);
++    _startingCast = true;
++    try {
++      await provider.playToTarget(target, selection);
++    } finally {
++      _startingCast = false;
++    }
+ 
+     _castSessionId++;
+     _appliedPollSeq = 0;
+@@ -299,6 +367,9 @@ class CastService {
+     remotePositionNotifier.value = selection.startPositionTicks ?? 0;
+     remoteVolumeNotifier.value = null;
+     remoteErrorNotifier.value = null;
++    if (target.kind == CastTargetKind.googleCast) {
++      unawaited(_saveCast(target, item));
++    }
+     _startRemotePolling(target.kind);
+ 
+     final playback = provider is CastServerPlaybackSource
+@@ -371,6 +442,7 @@ class CastService {
+   Future<void> stop(CastTargetKind kind) async {
+     final provider = _controlProviderForKind(kind);
+     await provider.stop(kind);
++    if (kind == CastTargetKind.googleCast) unawaited(_forgetCast());
+     if (activeKindNotifier.value == kind) {
+       _castSessionId++;
+       _appliedPollSeq = 0;
+diff --git a/lib/data/services/cast/google_cast_provider.dart b/lib/data/services/cast/google_cast_provider.dart
+index baff93c..354ce15 100644
+--- a/lib/data/services/cast/google_cast_provider.dart
++++ b/lib/data/services/cast/google_cast_provider.dart
+@@ -39,13 +39,12 @@ class GoogleCastProvider
+     return playback;
+   }
+ 
+-  // The receiver pulls the stream itself, so the ceiling that matters is the
+-  // one the user set for their own network, the same value the local players
+-  // read. Unset leaves the profile on its own default.
++  // Le Chromecast a son propre réglage : le débit choisi pour l'appareil ne
++  // le concerne pas.
+   int? get _maxBitrateMbps {
+     if (!GetIt.instance.isRegistered<UserPreferences>()) return null;
+     return int.tryParse(
+-      GetIt.instance<UserPreferences>().get(UserPreferences.maxBitrate),
++      GetIt.instance<UserPreferences>().get(UserPreferences.castMaxBitrate),
+     );
+   }
+ 
 diff --git a/lib/data/services/home_transfer.dart b/lib/data/services/home_transfer.dart
 new file mode 100644
 index 0000000..d1354ed
@@ -8074,6 +8258,23 @@ index 81d030d..9f9c4bb 100644
    if (item.type == 'Episode' && _getIt.isRegistered<AutoDownloadService>()) {
      _getIt<AutoDownloadService>().onEpisodeStopped(item.serverId);
    }
+diff --git a/lib/preference/user_preferences.dart b/lib/preference/user_preferences.dart
+index fe07d90..f53e5c2 100644
+--- a/lib/preference/user_preferences.dart
++++ b/lib/preference/user_preferences.dart
+@@ -2831,6 +2831,12 @@ class UserPreferences extends ChangeNotifier {
+     defaultValue: '120',
+   );
+ 
++  /// Le débit envoyé à un Chromecast, à part de celui de l'appareil.
++  static final castMaxBitrate = Preference(
++    key: 'xitrok_cast_max_bitrate',
++    defaultValue: '1',
++  );
++
+   static final maxVideoResolution = EnumPreference(
+     key: 'pref_max_video_resolution',
+     defaultValue: MaxVideoResolution.auto,
 diff --git a/lib/ui/screens/auth/startup_screen.dart b/lib/ui/screens/auth/startup_screen.dart
 index 2a15623..b61bcec 100644
 --- a/lib/ui/screens/auth/startup_screen.dart
@@ -9869,6 +10070,35 @@ index a50f66e..63705c0 100644
    Future<List<AggregatedItem>> _externalListCards(
      List<ImdbExternalListItem> items,
    ) => _dataSource.withLibraryCopies(_serverId, [
+diff --git a/lib/ui/screens/settings/panel/quality_decoding_screen.dart b/lib/ui/screens/settings/panel/quality_decoding_screen.dart
+index ee55ec3..25c0159 100644
+--- a/lib/ui/screens/settings/panel/quality_decoding_screen.dart
++++ b/lib/ui/screens/settings/panel/quality_decoding_screen.dart
+@@ -32,6 +32,24 @@ class _QualityDecodingScreen extends StatelessWidget {
+                   '1': '1 Mbps',
+                 },
+               ),
++              if (PlatformDetection.isMobile && !PlatformDetection.isTV)
++                StringPickerPreferenceTile(
++                  preference: UserPreferences.castMaxBitrate,
++                  title: 'Débit Chromecast',
++                  description:
++                      'Seulement pour la diffusion sur un Chromecast. '
++                      'Relance la diffusion après un changement.',
++                  icon: Icons.cast,
++                  options: const {
++                    '20': '20 Mbps',
++                    '10': '10 Mbps',
++                    '8': '8 Mbps',
++                    '5': '5 Mbps',
++                    '3': '3 Mbps',
++                    '2': '2 Mbps',
++                    '1': '1 Mbps',
++                  },
++                ),
+               EnumPreferenceTile<MaxVideoResolution>(
+                 preference: UserPreferences.maxVideoResolution,
+                 title: l10n.maxResolution,
 diff --git a/lib/ui/widgets/bottom_nav/bottom_nav_destinations.dart b/lib/ui/widgets/bottom_nav/bottom_nav_destinations.dart
 index 27b06fb..6349b7f 100644
 --- a/lib/ui/widgets/bottom_nav/bottom_nav_destinations.dart
